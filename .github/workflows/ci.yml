@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # 20.12 is the floor: src/config.js uses process.loadEnvFile, which
+        # landed in Node 20.12.0. This leg is what catches the next
+        # accidental use of a too-new Node API.
+        node: ['20.12', '22']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - run: npm ci
+
+      - name: Syntax-check every source file
+        run: |
+          set -eu
+          for f in src/*.js scripts/*.js; do
+            node --check "$f"
+          done
+
+      - name: Import every side-effect-free module
+        # src/index.js is excluded on purpose — it connects to WhatsApp on
+        # import. Every other module is import-safe, which is what makes
+        # this smoke check possible without mocking Baileys or the SDK.
+        run: |
+          ALLOW_FROM=15551234567 node -e "
+            const mods = ['agent','config','context','groups','heartbeat','learn','schedule','speak','trace','transcribe','whatsapp'];
+            for (const m of mods) await import('./src/' + m + '.js');
+            console.log('imported:', mods.join(', '));
+          "
+
+      - name: Config defaults are sane
+        run: |
+          ALLOW_FROM=15551234567 node -e "
+            const { config } = await import('./src/config.js');
+            const assert = (cond, msg) => { if (!cond) { console.error('FAIL:', msg); process.exit(1); } };
+            assert(config.permissionMode === 'auto', 'default permissionMode should be auto');
+            assert(config.logFile.endsWith('whatsapp-claude-bridge.log'), 'logFile default looks wrong: ' + config.logFile);
+            console.log('config OK:', config.logFile, config.permissionMode);
+          "
+
+      - name: Example agent-home templates survive the injection filter
+        run: |
+          ALLOW_FROM=15551234567 AGENT_HOME=$PWD/examples/agent-home node -e "
+            const { loadContext } = await import('./src/context.js');
+            const r = loadContext();
+            const assert = (cond, msg) => { if (!cond) { console.error('FAIL:', msg); process.exit(1); } };
+            assert(r.sections.length === 5, 'expected 5 context sections, got ' + r.sections.length);
+            assert(r.stripped === 0, 'a template line was stripped by INJECTION_PATTERNS — check examples/agent-home');
+            console.log('agent-home templates OK:', r.sections.map(s => s.file).join(', '));
+          "
+
+      - name: Refuses to start without ALLOW_FROM
+        run: |
+          set +e
+          node src/index.js
+          code=$?
+          set -e
+          [ "$code" -eq 1 ] || { echo "expected exit 1, got $code"; exit 1; }
+
+      - name: launchd templates render to valid plists
+        run: |
+          sh scripts/install-launchd.sh --print > /tmp/bridge.plist
+          sh scripts/install-launchd.sh --logrotate --print > /tmp/logrotate.plist
+          python3 -c "import plistlib; plistlib.load(open('/tmp/bridge.plist','rb'))"
+          python3 -c "import plistlib; plistlib.load(open('/tmp/logrotate.plist','rb'))"

@@ -1,0 +1,29 @@
+[Unit]
+Description=WhatsApp Claude Code bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# %h expands to the invoking user's home directory. Point WorkingDirectory
+# and ExecStart at wherever you actually cloned the repo.
+WorkingDirectory=%h/dev/whatsapp-claude-bridge
+ExecStart=/usr/bin/env node %h/dev/whatsapp-claude-bridge/src/index.js
+Restart=always
+RestartSec=5
+StandardOutput=append:%h/.local/state/whatsapp-claude-bridge.log
+StandardError=append:%h/.local/state/whatsapp-claude-bridge.log
+
+[Install]
+WantedBy=default.target
+
+# Install as a user service (no root, no system-wide install):
+#   mkdir -p ~/.config/systemd/user
+#   cp systemd/whatsapp-claude-bridge.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now whatsapp-claude-bridge
+#
+# For it to run without you logged in: sudo loginctl enable-linger "$USER"
+#
+# Set LOG_FILE=%h/.local/state/whatsapp-claude-bridge.log in .env to match
+# StandardOutput/StandardError above, so /log reads the same file.

@@ -1,0 +1,27 @@
+node_modules/
+
+# WhatsApp session credentials — pairing these leaks full account access.
+# Covers auth/ and any auth.backup-<number>/ kept from a previous pairing.
+auth/
+auth.backup*/
+
+# Contains the sender allowlist (phone numbers). .env.example is tracked.
+.env
+.env.*
+!.env.example
+
+*.log
+*.log.*
+.DS_Store
+
+# Remembers the owner chat for unsolicited messages.
+.bridge-state.json
+
+# Per-chat cwd/session/permission-mode, so a restart resumes conversations.
+.bridge-chats.json
+
+# User-scheduled (/at, /every) prompts.
+.bridge-schedules.json
+
+# Downloaded WhatsApp attachments.
+media/

@@ -1,0 +1,289 @@
+import { readFileSync, writeFileSync } from 'node:fs'
+import { query } from '@anthropic-ai/claude-agent-sdk'
+import { config } from './config.js'
+import { renderContext } from './context.js'
+
+/**
+ * Per-chat conversation state. Each WhatsApp chat maps to one Claude Code
+ * session, so follow-up messages keep the agent's context.
+ *
+ * `permissionMode` is a per-chat override of the configured default, set by
+ * /plan. Undefined means "use config.permissionMode".
+ * @type {Map<string, {sessionId?: string, cwd: string, running: boolean, queue: string[], active?: any, permissionMode?: string}>}
+ */
+const chats = new Map()
+
+/**
+ * cwd/sessionId/permissionMode survive a restart by round-tripping through
+ * this file — everything else (queue, running, active) is turn-scoped and
+ * meaningless once the process that was running it is gone.
+ */
+function loadPersistedChats() {
+  try {
+    return JSON.parse(readFileSync(config.chatsStateFile, 'utf8'))
+  } catch {
+    return {}
+  }
+}
+
+const persistedChats = loadPersistedChats()
+
+/** Write every known chat's resumable fields to disk. Cheap and infrequent
+ * enough (human message cadence) to do synchronously on every mutation. */
+export function persistChats() {
+  const out = {}
+  for (const [jid, chat] of chats) {
+    out[jid] = { cwd: chat.cwd, sessionId: chat.sessionId, permissionMode: chat.permissionMode }
+  }
+  try {
+    writeFileSync(config.chatsStateFile, JSON.stringify(out, null, 2))
+  } catch (err) {
+    console.error('Could not persist chat state:', err?.message ?? err)
+  }
+}
+
+export function getChat(jid) {
+  let chat = chats.get(jid)
+  if (!chat) {
+    const saved = persistedChats[jid]
+    chat = {
+      sessionId: saved?.sessionId,
+      // A jid listed in GROUP_WORKDIRS starts confined to its own directory
+      // instead of the shared WORKDIR. A restored cwd still wins on later
+      // restarts — GROUP_WORKDIRS only seeds the first-ever session.
+      cwd: saved?.cwd ?? config.groupWorkdirs.get(jid) ?? config.workdir,
+      running: false,
+      queue: [],
+      permissionMode: saved?.permissionMode,
+    }
+    chats.set(jid, chat)
+  }
+  return chat
+}
+
+/** The mode a chat actually runs in: its own override, else the configured default. */
+export const effectiveMode = (chat) => chat.permissionMode ?? config.permissionMode
+
+/** True if any real conversation is mid-turn. Heartbeats defer to these. */
+export function anyChatBusy(exceptJid) {
+  for (const [jid, chat] of chats) {
+    if (jid !== exceptJid && chat.running) return true
+  }
+  return false
+}
+
+export function resetChat(jid) {
+  const chat = getChat(jid)
+  chat.sessionId = undefined
+  chat.queue.length = 0
+  persistChats()
+}
+
+/** Interrupt the in-flight turn for a chat. Returns false if nothing was running. */
+export async function interrupt(jid) {
+  const chat = getChat(jid)
+  if (!chat.running || !chat.active) return false
+  chat.queue.length = 0
+  await chat.active.interrupt()
+  return true
+}
+
+/** One-line summary of a tool call, for the WhatsApp trace. */
+function describeTool(name, input) {
+  const first = (...keys) => {
+    for (const k of keys) if (typeof input?.[k] === 'string') return input[k]
+    return null
+  }
+  const detail =
+    name === 'Bash'
+      ? first('command')
+      : name === 'TodoWrite'
+        ? null
+        : first('file_path', 'path', 'pattern', 'url', 'prompt', 'description', 'query')
+  if (!detail) return `🔧 ${name}`
+  const oneLine = detail.replace(/\s+/g, ' ').trim()
+  return `🔧 ${name}(${oneLine.length > 90 ? `${oneLine.slice(0, 90)}…` : oneLine})`
+}
+
+/**
+ * Identity + transport + self-improvement guidance, appended to Claude Code's
+ * own preset system prompt.
+ *
+ * The soul is read fresh on every call rather than cached at startup: the agent
+ * can edit its own soul, and the point of that is for the change to land on the
+ * very next message.
+ */
+function buildAppendedPrompt() {
+  const sections = []
+  const context = renderContext()
+  if (context) sections.push(context)
+
+  sections.push(
+    '# Transport\n\n' +
+      'You are reached over WhatsApp from a phone. Keep replies short and ' +
+      'scannable: lead with the outcome, skip long code dumps unless asked, and ' +
+      'prefer a few plain sentences over headers and tables.',
+  )
+
+  sections.push(
+    '# Sending files back\n\n' +
+      'To send a file to the phone as WhatsApp media — a screenshot, a ' +
+      'generated report, an HTML artifact, a chart — write a line by itself:\n' +
+      '`SEND_FILE: /absolute/path/to/file`\n\n' +
+      'You can include several, each on its own line. Images/video/audio send ' +
+      'inline; anything else (including `.html`) sends as an openable document ' +
+      '— WhatsApp cannot render HTML inline, so an artifact should be a normal ' +
+      'self-contained file (inline CSS/JS, no external requests) that opens ' +
+      'correctly on its own once downloaded. Say what the file is in your ' +
+      'normal reply text before the SEND_FILE line; the marker itself is ' +
+      'stripped before anything is shown to the person.',
+  )
+
+  sections.push(
+    '# Learning new skills\n\n' +
+      `You can write your own skills to ${config.skillsDir}. A skill is a ` +
+      'directory containing SKILL.md with YAML frontmatter (`name`, a ' +
+      '`description` under 60 characters stating the capability, and optional ' +
+      '`allowed-tools`), followed by the procedure in Markdown.\n\n' +
+      'When you work out a repeatable procedure — a build sequence, a deploy ' +
+      'check, a data pull, a way the person likes something done — offer to save ' +
+      'it as a skill so you do not have to rediscover it. Keep each one narrow ' +
+      'and concrete. Skills you write here are available to the person on their ' +
+      'desktop too, not just over WhatsApp.',
+  )
+
+  return sections.join('\n\n')
+}
+
+function buildOptions(chat, { onAsk, abortController, allowedTools, model }) {
+  /** @type {Record<string, unknown>} */
+  const options = {
+    cwd: chat.cwd,
+    maxTurns: config.maxTurns,
+    abortController,
+    includePartialMessages: false,
+    // Inherit Claude Code's own system prompt so the agent behaves like the CLI,
+    // then layer identity and transport notes on top. Rebuilt every turn, so
+    // edits to the soul take effect on the next message with no restart.
+    systemPrompt: {
+      type: 'preset',
+      preset: 'claude_code',
+      append: buildAppendedPrompt(),
+    },
+  }
+
+  // Pre-approved, narrowly scoped tool rules for this turn. Used by the
+  // heartbeat, which denies every escalation because nobody is watching — so
+  // anything it must do unattended has to be allowed up front rather than asked.
+  if (allowedTools?.length) options.allowedTools = allowedTools
+
+  // A schedule's own model (e.g. a cheaper model for a routine job) wins over
+  // the bridge-wide default.
+  const effectiveModel = model ?? config.model
+  if (effectiveModel) options.model = effectiveModel
+  if (chat.sessionId) options.resume = chat.sessionId
+
+  const mode = effectiveMode(chat)
+
+  // 'ask' is our own name for the SDK's 'default' mode; every other value maps
+  // straight through.
+  if (mode !== 'ask') {
+    options.permissionMode = mode
+    if (mode === 'bypassPermissions') {
+      options.allowDangerouslySkipPermissions = true
+    }
+  }
+
+  // Wire the phone prompt for every mode that can still raise an ask.
+  //
+  // This is load-bearing in 'auto' mode, not just a nicety: the classifier
+  // handles routine calls itself but escalates the genuinely risky ones, and
+  // without a canUseTool handler those escalations are terminal — the SDK
+  // silently *denies* them rather than asking. Omitting this would make auto
+  // mode quietly refuse exactly the operations you most want a say over.
+  // Plan mode is included deliberately. The SDK blocks mutating tools itself,
+  // before canUseTool is consulted — the only call that reaches us is
+  // ExitPlanMode, which is precisely the one worth putting on the phone.
+  if (!['bypassPermissions', 'dontAsk'].includes(mode)) {
+    options.canUseTool = async (toolName, input, opts) => {
+      // Approving a plan is a mode change, not a tool permission: say yes and
+      // the chat leaves plan mode so the next message actually executes.
+      if (toolName === 'ExitPlanMode') {
+        const approved = await onAsk(
+          '📋 Plan ready. Reply *yes* to leave plan mode and start implementing, ' +
+            'anything else to keep planning.',
+        )
+        if (approved) chat.permissionMode = undefined
+        return approved
+          ? { behavior: 'allow', updatedInput: input }
+          : { behavior: 'deny', message: 'Staying in plan mode — keep refining the plan.' }
+      }
+
+      const headline = opts.title ?? `Claude wants to use ${opts.displayName ?? toolName}`
+      const detail = describeTool(toolName, input).replace(/^🔧 /, '')
+      // In auto mode this says *why* the classifier wouldn't approve it.
+      const why = opts.decisionReason ? `\n\n_${opts.decisionReason}_` : ''
+      const approved = await onAsk(
+        `🔐 ${headline}\n\n${detail}${why}\n\nReply *yes* to allow, anything else to deny.`,
+      )
+      return approved
+        ? { behavior: 'allow', updatedInput: input }
+        : { behavior: 'deny', message: 'The user denied this from their phone.' }
+    }
+  }
+
+  return options
+}
+
+/**
+ * Run one turn for a chat and stream the agent's output through the handlers.
+ *
+ * @param {string} jid
+ * @param {string} prompt
+ * @param {{onText: (t: string) => Promise<void>, onTool: (t: string) => Promise<void>, onAsk: (q: string) => Promise<boolean>}} handlers
+ */
+export async function runTurn(jid, prompt, { onText, onTool, onAsk }, { allowedTools, model } = {}) {
+  const chat = getChat(jid)
+  const abortController = new AbortController()
+  const run = query({
+    prompt,
+    options: buildOptions(chat, { onAsk, abortController, allowedTools, model }),
+  })
+
+  chat.running = true
+  chat.active = run
+
+  try {
+    for await (const message of run) {
+      if (message.type === 'system' && message.subtype === 'init') {
+        chat.sessionId = message.session_id
+        continue
+      }
+
+      if (message.type === 'assistant') {
+        // Subagent chatter is noisy on a phone — surface only the main loop.
+        if (message.parent_tool_use_id !== null) continue
+        for (const block of message.message.content ?? []) {
+          if (block.type === 'text' && block.text.trim()) {
+            await onText(block.text.trim())
+          } else if (block.type === 'tool_use' && config.showToolUse) {
+            await onTool(describeTool(block.name, block.input))
+          }
+        }
+        continue
+      }
+
+      if (message.type === 'result') {
+        if (message.session_id) chat.sessionId = message.session_id
+        if (message.subtype !== 'success') {
+          await onText(`⚠️ Turn ended: ${message.subtype}`)
+        }
+      }
+    }
+  } finally {
+    chat.running = false
+    chat.active = undefined
+    run.close?.()
+    persistChats()
+  }
+}
