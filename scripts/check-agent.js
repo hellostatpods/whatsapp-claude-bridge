@@ -17,6 +17,10 @@ await runTurn('check@local', prompt, {
     console.log(`[ask]    ${question.split('\n')[0]} -> auto-allow`)
     return true
   },
+  onAskChoice: async (questions) => {
+    console.log(`[choice] ${questions.map((q) => q.header).join(', ')} -> first option, every question`)
+    return questions.map((q) => `${q.header}: ${q.options[0]?.label}`).join('\n')
+  },
 })
 
 console.log('--- done')

@@ -155,6 +155,23 @@ first and dropped: it needs a different voice per language and ships thin
 non-English coverage. Missing key/voice ID means no voice-note replies; the
 text reply still goes out either way.
 
+### Multiple-choice questions as real polls
+
+When Claude needs to ask a multiple-choice question (the `AskUserQuestion`
+tool — the same one used to decide things like the TTS voice above), it
+arrives as an actual tappable WhatsApp poll instead of a wall of text asking
+for a typed reply. Each question in a call becomes its own poll, sent one
+after another; a 5-minute-unanswered poll reports as "no answer" rather than
+blocking the turn indefinitely.
+
+This works by reimplementing poll-vote decryption against Baileys' own
+exported primitives (`decryptPollVote`, `getKeyAuthor`) — the automatic path
+for it is commented out in the installed Baileys version (see
+`node_modules/baileys/lib/Utils/process-message.js`, marked "TODO: Remove
+entirely"), so `whatsapp.js` hooks the raw `pollUpdateMessage` event itself
+rather than relying on the (never-fired) decoded event Baileys normally
+provides for this.
+
 ### Scheduling and multiple people
 
 `/at` and `/every` queue a prompt into the *same* chat/session a live message

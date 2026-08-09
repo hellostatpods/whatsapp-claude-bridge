@@ -79,6 +79,7 @@ export async function runHeartbeatOnce({ send }) {
       // let the check report that it was blocked rather than hanging for five
       // minutes waiting on an answer that is not coming.
       onAsk: async () => false,
+      onAskChoice: async () => 'The user is not available to answer questions right now.',
     }, {
       // The heartbeat cannot answer a permission prompt, so committing its own
       // memory has to be pre-approved. Scoped to `git -C <agent home>` and

@@ -7,6 +7,7 @@ import {
   hasChatFor,
   hasOwnerChat,
   sendMedia,
+  sendPollAndAwaitVote,
   sendTo as sendToChat,
   sendToNumber,
   sendToOwner,
@@ -84,6 +85,36 @@ function askPermission(jid, reply) {
     })
 }
 
+/**
+ * Answer an AskUserQuestion call by sending each question as a real
+ * WhatsApp poll and waiting for the tap — sequential, not parallel, since
+ * WhatsApp has no notion of "these polls go together" and firing several at
+ * once would be confusing on a phone. Always resolves to a string (never
+ * throws): a poll that fails to send or times out becomes "no answer" text
+ * for that question rather than losing the whole turn.
+ */
+function askChoice(jid, reply) {
+  return async (questions) => {
+    const answers = []
+    for (const q of questions) {
+      const options = (q.options ?? []).map((o) => o.label)
+      let vote = null
+      try {
+        vote = await sendPollAndAwaitVote(jid, {
+          question: q.question,
+          options,
+          selectableCount: q.multiSelect ? options.length : 1,
+        })
+      } catch (err) {
+        console.error('   ✗ could not send poll:', err?.message ?? err)
+        await reply(`❌ Could not send poll for "${q.header}": ${err?.message ?? err}`).catch(() => {})
+      }
+      answers.push(`${q.header}: ${vote ? vote.join(', ') : 'no answer (timed out)'}`)
+    }
+    return `The user answered via WhatsApp poll:\n${answers.join('\n')}`
+  }
+}
+
 const SEND_FILE_RE = /^[ \t]*SEND_FILE:[ \t]*(.+?)[ \t]*$/gm
 
 /**
@@ -141,6 +172,7 @@ async function drain(jid, reply, typing, status, { voiceReply = false, model, al
         },
         onTool: async (line) => (trace ? trace.add(line) : reply(line)),
         onAsk: askPermission(jid, reply),
+        onAskChoice: askChoice(jid, reply),
       }, { model, allowedTools })
     } catch (err) {
       const message = err?.message ?? String(err)

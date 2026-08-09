@@ -122,7 +122,12 @@ function buildAppendedPrompt() {
     '# Transport\n\n' +
       'You are reached over WhatsApp from a phone. Keep replies short and ' +
       'scannable: lead with the outcome, skip long code dumps unless asked, and ' +
-      'prefer a few plain sentences over headers and tables.',
+      'prefer a few plain sentences over headers and tables.\n\n' +
+      'AskUserQuestion works here: each question becomes a real, tappable ' +
+      'WhatsApp poll, and the tool result carries what was tapped. Use it for ' +
+      'real multiple-choice decisions the same way you would in an interactive ' +
+      'session — it is a better experience than spelling options out as plain ' +
+      'text and asking for a reply.',
   )
 
   sections.push(
@@ -155,7 +160,7 @@ function buildAppendedPrompt() {
   return sections.join('\n\n')
 }
 
-function buildOptions(chat, { onAsk, abortController, allowedTools, model }) {
+function buildOptions(chat, { onAsk, onAskChoice, abortController, allowedTools, model }) {
   /** @type {Record<string, unknown>} */
   const options = {
     cwd: chat.cwd,
@@ -206,6 +211,17 @@ function buildOptions(chat, { onAsk, abortController, allowedTools, model }) {
   // ExitPlanMode, which is precisely the one worth putting on the phone.
   if (!['bypassPermissions', 'dontAsk'].includes(mode)) {
     options.canUseTool = async (toolName, input, opts) => {
+      // AskUserQuestion has no headless UI to answer it — approving the call
+      // just gets the SDK's own placeholder ("The user did not answer the
+      // questions") as the tool result, so a real answer has to come back
+      // through the *deny* path's message instead, which the model reads as
+      // plain data. See onAskChoice, which puts each question to the phone
+      // as an actual WhatsApp poll and waits for the tap.
+      if (toolName === 'AskUserQuestion') {
+        const answer = await onAskChoice(input.questions ?? [])
+        return { behavior: 'deny', message: answer }
+      }
+
       // Approving a plan is a mode change, not a tool permission: say yes and
       // the chat leaves plan mode so the next message actually executes.
       if (toolName === 'ExitPlanMode') {
@@ -240,14 +256,14 @@ function buildOptions(chat, { onAsk, abortController, allowedTools, model }) {
  *
  * @param {string} jid
  * @param {string} prompt
- * @param {{onText: (t: string) => Promise<void>, onTool: (t: string) => Promise<void>, onAsk: (q: string) => Promise<boolean>}} handlers
+ * @param {{onText: (t: string) => Promise<void>, onTool: (t: string) => Promise<void>, onAsk: (q: string) => Promise<boolean>, onAskChoice: (questions: object[]) => Promise<string>}} handlers
  */
-export async function runTurn(jid, prompt, { onText, onTool, onAsk }, { allowedTools, model } = {}) {
+export async function runTurn(jid, prompt, { onText, onTool, onAsk, onAskChoice }, { allowedTools, model } = {}) {
   const chat = getChat(jid)
   const abortController = new AbortController()
   const run = query({
     prompt,
-    options: buildOptions(chat, { onAsk, abortController, allowedTools, model }),
+    options: buildOptions(chat, { onAsk, onAskChoice, abortController, allowedTools, model }),
   })
 
   chat.running = true

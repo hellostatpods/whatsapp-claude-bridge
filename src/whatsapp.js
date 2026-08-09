@@ -1,14 +1,18 @@
 import makeWASocket, {
   Browsers,
   DisconnectReason,
+  decryptPollVote,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
+  getKeyAuthor,
+  jidNormalizedUser,
   useMultiFileAuthState,
 } from 'baileys'
 import qrcode from 'qrcode-terminal'
 import pino from 'pino'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
+import { createHash, randomBytes } from 'node:crypto'
 import { config } from './config.js'
 import { isAddressedToBot } from './groups.js'
 
@@ -382,6 +386,85 @@ export async function broadcast(body) {
 }
 
 /**
+ * Polls awaiting a vote, keyed by the poll message's own id.
+ * @type {Map<string, {pollEncKey: Buffer, pollCreatorJid: string, options: string[], resolve: (labels: string[]|null) => void}>}
+ */
+const pendingPolls = new Map()
+
+const POLL_TIMEOUT_MS = 5 * 60 * 1000
+
+/** Match a decrypted vote's selected-option hashes back to their option labels. */
+function resolveVoteLabels(selectedOptions, optionLabels) {
+  const byHash = new Map(
+    optionLabels.map((label) => [createHash('sha256').update(label).digest().toString(), label]),
+  )
+  return (selectedOptions ?? []).map((sel) => byHash.get(sel.toString())).filter(Boolean)
+}
+
+/**
+ * Send a WhatsApp poll and wait for the first vote. Resolves with the
+ * chosen option label(s), or null if nobody voted within the timeout.
+ *
+ * Poll votes arrive as their own encrypted message type (pollUpdateMessage),
+ * not through Baileys' usual decoded event stream — this version of Baileys
+ * ships that decryption path commented out (see
+ * node_modules/baileys/lib/Utils/process-message.js, "TODO: Remove
+ * entirely"), so it's reimplemented here against the same exported
+ * primitives Baileys' own code used, and hooked into the connect() message
+ * loop below rather than relying on a messages.update event that never fires.
+ */
+export async function sendPollAndAwaitVote(jid, { question, options, selectableCount = 1 }, timeoutMs = POLL_TIMEOUT_MS) {
+  if (!currentSock) throw new Error('not connected')
+
+  const messageSecret = randomBytes(32)
+  const sent = await currentSock.sendMessage(jid, {
+    poll: { name: question, values: options, selectableCount, messageSecret },
+  })
+  const pollMsgId = sent?.key?.id
+  if (!pollMsgId) return null
+
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      pendingPolls.delete(pollMsgId)
+      resolve(null)
+    }, timeoutMs)
+
+    pendingPolls.set(pollMsgId, {
+      pollEncKey: messageSecret,
+      pollCreatorJid: jidNormalizedUser(currentSock.user?.id),
+      options,
+      resolve: (labels) => {
+        clearTimeout(timer)
+        pendingPolls.delete(pollMsgId)
+        resolve(labels)
+      },
+    })
+  })
+}
+
+/** Handle an inbound pollUpdateMessage (a vote) against a poll we're tracking. */
+function handlePollVote(sock, msg) {
+  const update = msg.message?.pollUpdateMessage
+  const creationKey = update?.pollCreationMessageKey
+  const pending = creationKey?.id && pendingPolls.get(creationKey.id)
+  if (!pending) return // Not a poll we sent, or it already resolved/timed out.
+
+  try {
+    const voterJid = getKeyAuthor(msg.key, jidNormalizedUser(sock.user?.id))
+    const vote = decryptPollVote(update.vote, {
+      pollEncKey: pending.pollEncKey,
+      pollCreatorJid: pending.pollCreatorJid,
+      pollMsgId: creationKey.id,
+      voterJid,
+    })
+    const labels = resolveVoteLabels(vote.selectedOptions, pending.options)
+    pending.resolve(labels.length ? labels : null)
+  } catch (err) {
+    console.error('   ✗ could not decrypt poll vote:', err?.message ?? err)
+  }
+}
+
+/**
  * Connect to WhatsApp and dispatch allowlisted messages to `onMessage` — every
  * 1:1 chat, plus groups when ALLOW_GROUPS=true and the message @mentions the
  * bot or replies to one of its messages. Reconnects automatically unless
@@ -492,6 +575,16 @@ export async function connect({ onMessage }) {
         console.log(`   ↳ dropped: ${from} is not in ALLOW_FROM (${config.allowFrom.join(', ')})`)
         continue
       }
+
+      // A poll vote (AskUserQuestion answered as a poll) is its own message
+      // type, not text or a mention — handle it before the mention gate below
+      // would otherwise drop it in a group.
+      if (msg.message?.pollUpdateMessage) {
+        console.log('   ↳ poll vote')
+        handlePollVote(sock, msg)
+        continue
+      }
+
       // Other members of an allowed group can still be present and chatting —
       // only respond when the message is actually directed at the bot.
       if (isGroup && !isAddressedToBot(msg, sock.user)) {
