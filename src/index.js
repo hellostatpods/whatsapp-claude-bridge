@@ -30,6 +30,7 @@ import {
 import { loadContext, CONTEXT_FILES } from './context.js'
 import { learnPrompt } from './learn.js'
 import { startHeartbeat, runHeartbeatOnce, HEARTBEAT_JID } from './heartbeat.js'
+import { startRemoteControl } from './remote-control.js'
 import { liveTrace } from './trace.js'
 import { transcribe, transcriptionAvailable } from './transcribe.js'
 import { speak } from './speak.js'
@@ -69,6 +70,7 @@ Send anything and I'll work on it in the current directory.
 */skills* — list the skills I know
 */learn [source]* — turn something into a reusable skill
 */heartbeat* — run the periodic check right now
+*/remote-control [name]* — pairing link for claude.ai/code or the mobile app (fresh session, this directory)
 */log [n]* — last n lines of the bridge log (default 30)
 */at 9am <prompt>* or */at in 10m <prompt>* — run something once, later
 */every 2h <prompt>* — run something on a repeating interval
@@ -441,6 +443,25 @@ async function handleCommand(jid, text, reply, typing, status) {
             'See examples/agent-home/HEARTBEAT.md for a starting point.',
         )
       }
+      return true
+    }
+
+    case 'remote-control': {
+      await reply('🌐 Starting a remote-control session in this directory…')
+      const mode = effectiveMode(chat)
+      const url = await startRemoteControl({
+        cwd: chat.cwd,
+        name: argument || 'whatsapp',
+        // 'ask' is our own name for the SDK's 'default' — see agent.js.
+        permissionMode: mode === 'ask' ? 'default' : mode,
+      })
+      await reply(
+        url
+          ? `🌐 Continue in the Claude mobile app or:\n${url}\n\n` +
+              `_A fresh session in ${chat.cwd} — not this conversation. ` +
+              'Anyone with that link can drive it, so treat it like a password._'
+          : '❌ Remote control did not start in time — check the claude CLI is logged in with an active subscription.',
+      )
       return true
     }
 
