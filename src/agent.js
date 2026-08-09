@@ -9,9 +9,64 @@ import { renderContext } from './context.js'
  *
  * `permissionMode` is a per-chat override of the configured default, set by
  * /plan. Undefined means "use config.permissionMode".
- * @type {Map<string, {sessionId?: string, cwd: string, running: boolean, queue: string[], active?: any, permissionMode?: string}>}
+ * `steer` is only set while a turn is running — see runTurn.
+ * @type {Map<string, {sessionId?: string, cwd: string, running: boolean, queue: string[], active?: any, permissionMode?: string, steer?: (text: string) => void}>}
  */
 const chats = new Map()
+
+/**
+ * A pull-queue implementing the async iterable the SDK's streaming-input
+ * mode expects: `push` buffers a message (or hands it straight to a waiting
+ * `next()`), `end` closes the iterator. Needed because `runTurn`'s prompt
+ * has to stay open for the duration of a turn so /steer can inject into it —
+ * a plain string prompt can't accept anything once the turn has started.
+ */
+function makeInputChannel() {
+  const buffered = []
+  let resolveNext = null
+  let ended = false
+  return {
+    push(message) {
+      if (resolveNext) {
+        const resolve = resolveNext
+        resolveNext = null
+        resolve({ value: message, done: false })
+      } else {
+        buffered.push(message)
+      }
+    },
+    end() {
+      ended = true
+      if (resolveNext) {
+        const resolve = resolveNext
+        resolveNext = null
+        resolve({ value: undefined, done: true })
+      }
+    },
+    stream: {
+      async next() {
+        if (buffered.length) return { value: buffered.shift(), done: false }
+        if (ended) return { value: undefined, done: true }
+        return new Promise((resolve) => {
+          resolveNext = resolve
+        })
+      },
+      [Symbol.asyncIterator]() {
+        return this
+      },
+    },
+  }
+}
+
+/** Build the SDK's streaming-input user-message envelope for a plain-text prompt. */
+function userMessage(text, priority) {
+  return {
+    type: 'user',
+    message: { role: 'user', content: text },
+    parent_tool_use_id: null,
+    ...(priority ? { priority } : {}),
+  }
+}
 
 /**
  * cwd/sessionId/permissionMode survive a restart by round-tripping through
@@ -85,6 +140,19 @@ export async function interrupt(jid) {
   if (!chat.running || !chat.active) return false
   chat.queue.length = 0
   await chat.active.interrupt()
+  return true
+}
+
+/**
+ * Inject text into the chat's *currently running* turn instead of waiting
+ * for it to finish. Returns false if nothing is running right now — steering
+ * only makes sense against a turn already in flight; a normal message
+ * already covers the idle case.
+ */
+export function steer(jid, text) {
+  const chat = getChat(jid)
+  if (!chat.running || !chat.steer) return false
+  chat.steer(text)
   return true
 }
 
@@ -261,13 +329,23 @@ function buildOptions(chat, { onAsk, onAskChoice, abortController, allowedTools,
 export async function runTurn(jid, prompt, { onText, onTool, onAsk, onAskChoice }, { allowedTools, model } = {}) {
   const chat = getChat(jid)
   const abortController = new AbortController()
+  const channel = makeInputChannel()
+  channel.push(userMessage(prompt))
+
   const run = query({
-    prompt,
+    prompt: channel.stream,
     options: buildOptions(chat, { onAsk, onAskChoice, abortController, allowedTools, model }),
   })
 
   chat.running = true
   chat.active = run
+  // Only set while running — /steer checks for this to know a turn is live.
+  // Pushing a message with priority 'now' folds it into the turn already in
+  // progress (confirmed empirically against the real CLI: the eventual
+  // result reflects both the original prompt and the steer, as one
+  // response) rather than starting a separate one, so ending this turn at
+  // its first `result`, same as before streaming input, is still correct.
+  chat.steer = (text) => channel.push(userMessage(text, 'now'))
 
   try {
     for await (const message of run) {
@@ -294,11 +372,15 @@ export async function runTurn(jid, prompt, { onText, onTool, onAsk, onAskChoice 
         if (message.subtype !== 'success') {
           await onText(`⚠️ Turn ended: ${message.subtype}`)
         }
+        channel.end()
+        break
       }
     }
   } finally {
     chat.running = false
     chat.active = undefined
+    chat.steer = undefined
+    channel.end()
     run.close?.()
     persistChats()
   }

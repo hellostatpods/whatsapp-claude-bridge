@@ -98,6 +98,7 @@ either way.
 | --- | --- |
 | `/new` | Fresh session — drops all context |
 | `/stop` | Interrupt the current turn |
+| `/steer <text>` | Add or change direction on the running turn, without stopping it |
 | `/cd <path>` | Change working directory (starts a new session) |
 | `/plan` | Plan first, change nothing (`/plan off` to end) |
 | `/status` | Directory, mode, session, whether it's busy |
@@ -119,6 +120,21 @@ A chat's cwd, session, and `/plan` state survive a restart — a launchd (or
 systemd) respawn or crash resumes the conversation instead of dropping back
 to `WORKDIR` with no session. What's lost is only whatever turn was in
 flight and anything still queued.
+
+### Steering a running turn
+
+A normal message sent while the agent is busy queues behind the current
+turn (see `/queue`) — it waits. `/steer <text>` instead injects into the
+turn *already running*, without stopping it: useful when you notice
+mid-task that the direction needs adjusting and don't want to lose the
+work in progress by `/stop`-ing.
+
+This uses the Agent SDK's streaming-input mode: `runTurn` keeps its prompt
+channel open for the duration of a turn, and `/steer` pushes a message onto
+it tagged `priority: 'now'`. Confirmed against the real CLI: a steer pushed
+while a tool call was mid-flight came back folded into the same eventual
+reply, not as a separate response — so `/steer` reads as a course
+correction on the answer that was already coming, not a second question.
 
 ### Attachments, voice notes, and spoken replies
 

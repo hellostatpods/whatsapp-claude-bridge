@@ -14,7 +14,7 @@ import {
   setTyping,
   statusChannel,
 } from './whatsapp.js'
-import { anyChatBusy, effectiveMode, getChat, interrupt, persistChats, resetChat, runTurn } from './agent.js'
+import { anyChatBusy, effectiveMode, getChat, interrupt, persistChats, resetChat, runTurn, steer } from './agent.js'
 import { loadContext, CONTEXT_FILES } from './context.js'
 import { learnPrompt } from './learn.js'
 import { startHeartbeat, runHeartbeatOnce, HEARTBEAT_JID } from './heartbeat.js'
@@ -46,6 +46,7 @@ Send anything and I'll work on it in the current directory.
 
 */new* — start a fresh session (drops context)
 */stop* — interrupt what I'm doing
+*/steer <text>* — add or change direction on the running turn, without stopping it
 */cd <path>* — change the working directory
 */plan* — plan first, don't touch anything (*/plan off* to end)
 */status* — where I am and what I'm doing
@@ -223,6 +224,18 @@ async function handleCommand(jid, text, reply, typing, status) {
 
     case 'stop':
       await reply((await interrupt(jid)) ? '⏹ Stopping…' : 'Nothing running.')
+      return true
+
+    case 'steer':
+      if (!argument) {
+        await reply('❌ Usage: */steer <what to add or change>* — only works while a turn is running.')
+        return true
+      }
+      await reply(
+        steer(jid, argument)
+          ? `🎯 Steering: ${argument}`
+          : 'Nothing running right now — just send that as a normal message.',
+      )
       return true
 
     case 'cd': {
