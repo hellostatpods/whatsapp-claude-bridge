@@ -125,6 +125,11 @@ export const config = {
   // than mediaRetentionDays on every connect so it never grows unbounded.
   mediaDir: resolve(process.env.MEDIA_DIR ?? './media'),
   mediaRetentionDays: Number(process.env.MEDIA_RETENTION_DAYS ?? 7),
+  // /pickup's tmux sessions persist a chat's claude process across Terminal
+  // window closes, but a chat that goes quiet — or a one-off manual test —
+  // would otherwise leave one running forever. Swept the same way media is:
+  // on every connect, best-effort. 0 disables the sweep.
+  tmuxSessionMaxIdleDays: Number(process.env.TMUX_SESSION_MAX_IDLE_DAYS ?? 3),
   // Voice-note transcription via Groq's hosted Whisper API. Chosen over local
   // whisper.cpp after benchmarking showed large-v3-turbo running slower than
   // realtime on ordinary CPU — a real voice note would take minutes to
