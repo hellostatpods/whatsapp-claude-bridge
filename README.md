@@ -182,6 +182,13 @@ one in the same directory instead of trying to continue the old one.
 real shell access, no further check. Treat it like a password: don't paste
 it into a group chat or anywhere else it could be forwarded.
 
+`claude remote-control` needs `USER` set to produce a pairing link at all —
+confirmed empirically, it otherwise just hangs until this command's own
+timeout gives up, no error. Process supervisors commonly set only what
+their unit file explicitly lists (launchd here sets `PATH`/`HOME`, nothing
+else), so `USER` is filled in from `os.userInfo()` if the environment
+doesn't already have it, rather than assumed present.
+
 ### Attachments, voice notes, and spoken replies
 
 Send a photo, PDF, or other document and it's downloaded to `MEDIA_DIR`
