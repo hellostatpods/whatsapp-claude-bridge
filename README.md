@@ -232,13 +232,15 @@ A background job is deliberately **not** a continuation of the chat's own
 session — it gets the chat's current directory, but none of its
 conversation history, so "fix that bug" won't know what "that" refers to.
 Write the task as a self-contained one-shot prompt, the same discipline as a
-good terminal command. Because nobody's watching it to answer a permission
-prompt on the phone, it also doesn't get to ask: it runs with a fixed,
-pre-approved tool scope (`BG_ALLOWED_TOOLS`, default read tools + `Bash` +
-web search/fetch — no `Write`/`Edit`) and anything outside that is denied
-immediately rather than waiting on a tap that isn't coming. `Bash` itself
-isn't sandboxed to read-only commands, so this bounds *which tools* run
-unattended, not what a shell command given free rein could do with them.
+good terminal command.
+
+Tool access and permission handling are otherwise full parity with a live
+turn — same `PERMISSION_MODE`, same ability to escalate a risky call to your
+phone rather than being flatly denied. A pending question from a background
+job is labeled with its job id (`🕐 #3 needs a decision: …`) and queues
+behind any other question already pending in that chat — including the live
+chat's own — so two questions can never land on top of each other and turn
+your next ordinary message into an accidental "no."
 
 ### Attachments, voice notes, and spoken replies
 
