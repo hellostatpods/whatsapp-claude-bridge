@@ -246,10 +246,11 @@ async function handleCommand(jid, text, reply, typing, status) {
         return true
       }
       await reply(
-        `✏️ Renamed: ${argument}\n🧵 ${chat.sessionId}\n\n` +
-          '_Use the id above with `claude --resume <id>` in a terminal — ' +
-          "the title itself isn't a valid --resume argument, and a wrong " +
-          'one fails silently: you get a fresh conversation with no error._',
+        `✏️ Renamed: ${argument}\n\n` +
+          `\`claude --resume ${chat.sessionId}\`\n` +
+          '_Tap and hold to copy — pastes straight into a terminal. The ' +
+          "title itself isn't a valid --resume argument, and a wrong id " +
+          'fails silently: you get a fresh conversation with no error._',
       )
       return true
     }
@@ -268,13 +269,13 @@ async function handleCommand(jid, text, reply, typing, status) {
                 const title = s.customTitle || s.summary || s.firstPrompt || '(untitled)'
                 const when = new Date(s.lastModified).toLocaleString()
                 const elsewhere = s.cwd && s.cwd !== chat.cwd ? `\n   _in ${s.cwd}_` : ''
-                return `${i + 1}. ${title}\n   _${when} · ${s.sessionId}_${elsewhere}`
+                return `${i + 1}. ${title}\n   \`claude --resume ${s.sessionId}\`\n   _${when}_${elsewhere}`
               })
               .join('\n\n') +
-            '\n\n*/resume <n>* to switch to one here, or ' +
-            '`claude --resume <id>` from a terminal — Claude Code\'s own ' +
-            '*/resume* picker won\'t list it (see README), but the id above ' +
-            'still works.',
+            '\n\n*/resume <n>* to switch to one here, or tap-and-hold one of ' +
+            "the commands above to copy it into a terminal — Claude Code's " +
+            "own */resume* picker won't list these (see README), but the " +
+            'commands above work directly.',
         )
         return true
       }
@@ -291,7 +292,7 @@ async function handleCommand(jid, text, reply, typing, status) {
         return true
       }
       const title = chosen.customTitle || chosen.summary || chosen.firstPrompt || '(untitled)'
-      await reply(`📂 Resumed: ${title}\n📁 ${chat.cwd}\n🧵 ${chosen.sessionId}`)
+      await reply(`📂 Resumed: ${title}\n📁 ${chat.cwd}\n\n\`claude --resume ${chosen.sessionId}\``)
       return true
     }
 
