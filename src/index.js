@@ -7,7 +7,6 @@ import {
   hasChatFor,
   hasOwnerChat,
   sendMedia,
-  sendPollAndAwaitVote,
   sendTo as sendToChat,
   sendToNumber,
   sendToOwner,
@@ -44,15 +43,7 @@ import {
   startScheduler,
 } from './schedule.js'
 import { dispatchBackgroundJob, humanizeElapsed, listJobs } from './background.js'
-
-/** Chats currently waiting on a yes/no permission answer from the phone. */
-const pendingAsk = new Map()
-const ASK_TIMEOUT_MS = 5 * 60 * 1000
-
-// Deliberately a closed list, not a loose one — a fat-fingered message
-// shouldn't approve a shell command. Covers a few common non-English
-// affirmatives so a denial is a deliberate choice, not a language mismatch.
-const APPROVAL_RE = /^(y|ya|yes|yeah|yep|ok|okay|sure|allow|go|approve|si|sí|oui|ja|hai)$/i
+import { askChoice, askPermission, consumePendingAsk } from './ask.js'
 
 const HELP = `*Claude Code over WhatsApp*
 
@@ -82,59 +73,6 @@ Send anything and I'll work on it in the current directory.
 */notify <number> <message>* — relay a message to another allowlisted number
 */broadcast <message>* — send to every allowlisted chat that's messaged in
 */help* — this message`
-
-function askPermission(jid, reply) {
-  return (question) =>
-    new Promise((resolveAnswer) => {
-      const timer = setTimeout(() => {
-        pendingAsk.delete(jid)
-        reply('⌛ No answer in 5 minutes — denying.').catch(() => {})
-        resolveAnswer(false)
-      }, ASK_TIMEOUT_MS)
-
-      pendingAsk.set(jid, {
-        answer(text) {
-          clearTimeout(timer)
-          pendingAsk.delete(jid)
-          const approved = APPROVAL_RE.test(text.trim())
-          if (!approved) reply('❌ Denied (reply "yes" to allow).').catch(() => {})
-          resolveAnswer(approved)
-        },
-      })
-
-      reply(question).catch(() => resolveAnswer(false))
-    })
-}
-
-/**
- * Answer an AskUserQuestion call by sending each question as a real
- * WhatsApp poll and waiting for the tap — sequential, not parallel, since
- * WhatsApp has no notion of "these polls go together" and firing several at
- * once would be confusing on a phone. Always resolves to a string (never
- * throws): a poll that fails to send or times out becomes "no answer" text
- * for that question rather than losing the whole turn.
- */
-function askChoice(jid, reply) {
-  return async (questions) => {
-    const answers = []
-    for (const q of questions) {
-      const options = (q.options ?? []).map((o) => o.label)
-      let vote = null
-      try {
-        vote = await sendPollAndAwaitVote(jid, {
-          question: q.question,
-          options,
-          selectableCount: q.multiSelect ? options.length : 1,
-        })
-      } catch (err) {
-        console.error('   ✗ could not send poll:', err?.message ?? err)
-        await reply(`❌ Could not send poll for "${q.header}": ${err?.message ?? err}`).catch(() => {})
-      }
-      answers.push(`${q.header}: ${vote ? vote.join(', ') : 'no answer (timed out)'}`)
-    }
-    return `The user answered via WhatsApp poll:\n${answers.join('\n')}`
-  }
-}
 
 const SEND_FILE_RE = /^[ \t]*SEND_FILE:[ \t]*(.+?)[ \t]*$/gm
 
@@ -662,12 +600,9 @@ function buildPrompt(text, media, transcript) {
 }
 
 async function onMessage({ jid, text, media, reply, typing, status }) {
-  // A pending permission prompt owns the next message from this chat.
-  const pending = pendingAsk.get(jid)
-  if (pending) {
-    pending.answer(text ?? '')
-    return
-  }
+  // A pending permission prompt owns the next message from this chat —
+  // could be the live turn's own ask, or a background job's (see ask.js).
+  if (consumePendingAsk(jid, text ?? '')) return
 
   if (text?.startsWith('/')) {
     await handleCommand(jid, text, reply, typing, status)

@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
-import { config } from './config.js'
 import { sendMedia, sendTo } from './whatsapp.js'
 import { runAgentQuery } from './agent.js'
+import { askChoice, askPermission } from './ask.js'
 
 /**
  * /bg jobs, in-memory only (v1). Each entry:
@@ -68,37 +68,29 @@ export function dispatchBackgroundJob(originJid, cwd, prompt) {
   const parts = []
   // A fresh, throwaway chat-like object — never resumes a real session, and
   // nothing here ever calls persistChats(), so this run leaves no trace in
-  // .bridge-chats.json once it finishes.
-  //
-  // permissionMode is pinned to 'ask' (the SDK's plain default gate)
-  // rather than left unset — leaving it unset would inherit
-  // config.permissionMode, and the bridge's own default of 'auto' runs a
-  // classifier that can silently approve calls *outside* allowedTools
-  // without ever consulting canUseTool below (confirmed empirically: with
-  // config.permissionMode left to inherit, a Write call outside
-  // allowedTools went through anyway — 'auto' is documented as permissive
-  // by design). 'ask' routes every non-allowedTools call through
-  // canUseTool, where onAsk below denies it deterministically — the actual
-  // guarantee an unattended job needs, independent of whatever mode the
-  // bridge or the launching chat happens to be configured with.
-  const chatLike = { cwd, sessionId: undefined, permissionMode: 'ask' }
+  // .bridge-chats.json once it finishes. permissionMode is left unset so it
+  // inherits config.permissionMode, same as any normal chat turn — full
+  // parity with the main agent's own tool access and escalation behavior,
+  // not a separately-scoped mode.
+  const chatLike = { cwd, sessionId: undefined, permissionMode: undefined }
 
-  runAgentQuery(
-    chatLike,
-    prompt,
-    {
-      onText: async (text) => {
-        parts.push(text)
-      },
-      onTool: async () => {},
-      // Nobody is watching a background job to answer a prompt — deny
-      // immediately rather than wait on an answer that's never coming, same
-      // treatment as the heartbeat.
-      onAsk: async () => false,
-      onAskChoice: async () => 'The user is not available to answer questions right now.',
+  // Same phone-escalation flow a live turn uses (askPermission/askChoice,
+  // ask.js), just addressed to the chat that dispatched this job. Prefixed
+  // with the job id since more than one question can be queued on the same
+  // jid at once now — this chat's own live turn, or another bg job, could
+  // each have one pending too (see ask.js's per-jid queue).
+  const rawAsk = askPermission(originJid, (text) => sendTo(originJid, text))
+  const rawAskChoice = askChoice(originJid, (text) => sendTo(originJid, text))
+
+  runAgentQuery(chatLike, prompt, {
+    onText: async (text) => {
+      parts.push(text)
     },
-    { allowedTools: config.bgAllowedTools },
-  )
+    onTool: async () => {},
+    onAsk: (question) => rawAsk(`🕐 #${job.id} needs a decision:\n\n${question}`),
+    onAskChoice: (questions) =>
+      rawAskChoice(questions.map((q) => ({ ...q, header: `#${job.id} ${q.header}` }))),
+  })
     .then(async () => {
       // status reflects the agent run's own outcome — a delivery failure
       // below (e.g. WhatsApp transiently disconnected) is a separate
