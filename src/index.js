@@ -317,7 +317,7 @@ async function handleCommand(jid, text, reply, typing, status) {
       }
 
       try {
-        await openTerminalWith(chat.cwd, chat.sessionId)
+        await openTerminalWith(jid, chat.cwd, chat.sessionId)
         await reply(`🖥️ Opening a Terminal window on the Mac, resuming this session in ${chat.cwd}…`)
       } catch (err) {
         console.error('   ✗ pickup failed:', err?.message ?? err)
