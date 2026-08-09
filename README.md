@@ -99,6 +99,7 @@ either way.
 | `/new` | Fresh session — drops all context |
 | `/rename <title>` | Give the current session a name |
 | `/resume` | List past sessions for this directory (`/resume <n>` to switch) |
+| `/pickup` | Open a Terminal window on this Mac, already resuming this session |
 | `/stop` | Interrupt the current turn |
 | `/steer <text>` | Add or change direction on the running turn, without stopping it |
 | `/cd <path>` | Change working directory (starts a new session) |
@@ -162,6 +163,32 @@ listing shows the full id specifically so you can hand it to
 `claude --resume <id>` (or `-r <id>`) from a terminal, which resumes by id
 directly and isn't subject to the picker's filter. What you lose is
 browsing for it there; what you keep is being able to continue it.
+
+### Continuing at the keyboard
+
+`/pickup` is for the moment you're physically at the machine running the
+bridge and want to keep going there instead of on the phone: it opens a real
+Terminal window on that Mac, already running `claude --resume <id>` in the
+chat's current directory — no copying a command out of WhatsApp first.
+
+macOS only, and deliberately not built on AppleScript. Sending Terminal.app
+an Apple Event (`osascript ... tell application "Terminal" to do script`)
+would work too, but macOS gates that behind a one-time "Automation"
+permission dialog. `/pickup` instead writes a throwaway `.command` script and
+opens it with `open -a Terminal <script>` — the same mechanism as
+double-clicking the file in Finder, which sends no Apple Event and needs no
+extra permission. It also means the new window sources your actual shell
+profile, sidestepping the minimal `PATH` a launchd job gets by default (see
+"Running it always-on" below).
+
+If opening Terminal fails for any reason, or the bridge isn't running on
+macOS, `/pickup` falls back to the same copy-pasteable `claude --resume <id>`
+line `/resume` and `/rename` already show — it never leaves you worse off
+than before.
+
+On a Mac shared by more than one allowlisted number, `/pickup` from someone
+else's chat can pop a window in front of whoever's currently at the screen —
+the same shared-machine consideration as `/broadcast`, not a new one.
 
 ### Steering a running turn
 
