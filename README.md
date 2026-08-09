@@ -106,6 +106,8 @@ either way.
 | `/plan` | Plan first, change nothing (`/plan off` to end) |
 | `/status` | Directory, mode, session, whether it's busy |
 | `/queue` | See what's waiting behind the current turn |
+| `/bg <task>` | Run something in the background — message here when it's done |
+| `/jobs` | List this chat's background jobs |
 | `/soul` (or `/context`) | Show the identity and context loaded for this chat |
 | `/skills` | List the skills the agent knows |
 | `/learn [source]` | Turn something into a reusable skill |
@@ -215,6 +217,28 @@ it tagged `priority: 'now'`. Confirmed against the real CLI: a steer pushed
 while a tool call was mid-flight came back folded into the same eventual
 reply, not as a separate response — so `/steer` reads as a course
 correction on the answer that was already coming, not a second question.
+
+### Background jobs
+
+`/bg <task>` is for something that would take a while and doesn't need you
+watching it: "grep the whole repo for X," "run the test suite and report,"
+"research Y and summarize." Unlike a normal message, it doesn't queue behind
+(or steer) the chat's own turn — it dispatches as an isolated, one-shot
+agent run and the chat stays free to use immediately. When it finishes (or
+fails), the result arrives as a new message; `/jobs` lists what's running or
+recently finished for that chat.
+
+A background job is deliberately **not** a continuation of the chat's own
+session — it gets the chat's current directory, but none of its
+conversation history, so "fix that bug" won't know what "that" refers to.
+Write the task as a self-contained one-shot prompt, the same discipline as a
+good terminal command. Because nobody's watching it to answer a permission
+prompt on the phone, it also doesn't get to ask: it runs with a fixed,
+pre-approved tool scope (`BG_ALLOWED_TOOLS`, default read tools + `Bash` +
+web search/fetch — no `Write`/`Edit`) and anything outside that is denied
+immediately rather than waiting on a tap that isn't coming. `Bash` itself
+isn't sandboxed to read-only commands, so this bounds *which tools* run
+unattended, not what a shell command given free rein could do with them.
 
 ### Attachments, voice notes, and spoken replies
 

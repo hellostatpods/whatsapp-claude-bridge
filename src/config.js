@@ -130,6 +130,17 @@ export const config = {
   // would otherwise leave one running forever. Swept the same way media is:
   // on every connect, best-effort. 0 disables the sweep.
   tmuxSessionMaxIdleDays: Number(process.env.TMUX_SESSION_MAX_IDLE_DAYS ?? 3),
+  // /bg dispatches a task to an isolated background job instead of the
+  // chat's normal turn — nobody is watching it to answer a permission
+  // prompt, so anything outside this list is hard-denied rather than asked
+  // (same treatment as the heartbeat's own allowedTools). Read-oriented plus
+  // Bash covers "summarize/grep/research/run the tests and report"; Bash
+  // itself isn't sandboxed to read-only commands, so this is a scope of
+  // *tools*, not a guarantee nothing gets written.
+  bgAllowedTools: (process.env.BG_ALLOWED_TOOLS ?? 'Read,Grep,Glob,Bash,WebSearch,WebFetch')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
   // Voice-note transcription via Groq's hosted Whisper API. Chosen over local
   // whisper.cpp after benchmarking showed large-v3-turbo running slower than
   // realtime on ordinary CPU — a real voice note would take minutes to
