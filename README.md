@@ -109,7 +109,6 @@ either way.
 | `/skills` | List the skills the agent knows |
 | `/learn [source]` | Turn something into a reusable skill |
 | `/heartbeat` | Run the periodic self-check right now |
-| `/remote-control [name]` | Pairing link for claude.ai/code or the mobile app (fresh session, this directory) |
 | `/log [n]` | Last n lines of the bridge log (default 30) |
 | `/at 9am <prompt>` / `/at in 10m <prompt>` | Run something once, later |
 | `/every 2h <prompt>` | Run something on a repeating interval |
@@ -162,25 +161,6 @@ it tagged `priority: 'now'`. Confirmed against the real CLI: a steer pushed
 while a tool call was mid-flight came back folded into the same eventual
 reply, not as a separate response — so `/steer` reads as a course
 correction on the answer that was already coming, not a second question.
-
-### Handing off to claude.ai/code or the mobile app
-
-`/remote-control [name]` starts a one-off [Remote Control](https://claude.ai/code)
-session in the chat's current directory and replies with the link to
-continue there or in the Claude mobile app — useful when a task turns into
-something you'd rather drive from a real keyboard.
-
-**It's a fresh session, not this conversation.** Remote Control requires a
-session to have been created through it in the first place, so there's no
-way to hand off a session this bridge already started — confirmed against
-the real CLI: resuming an existing bridge session by ID fails with a server
-lookup error, because that session was never registered with Remote
-Control's backend. `/remote-control` works around that by starting a new
-one in the same directory instead of trying to continue the old one.
-
-**Anyone with the link can drive it** — same permission mode as this chat,
-real shell access, no further check. Treat it like a password: don't paste
-it into a group chat or anywhere else it could be forwarded.
 
 ### Attachments, voice notes, and spoken replies
 
@@ -627,7 +607,6 @@ queued message is lost.
 | `src/context.js` | Loads `AGENT_HOME`'s layered context files, injection filtering |
 | `src/groups.js` | Mention/reply gating for group chats |
 | `src/heartbeat.js` | The periodic self-check loop |
-| `src/remote-control.js` | Spawns a one-off Remote Control session, extracts its pairing link |
 | `src/learn.js` | The `/learn` skill-distillation prompt |
 | `src/schedule.js` | `/at`, `/every` persistence and the fire-when-due poller |
 | `src/trace.js` | The `SHOW_TOOL_USE=live` collapsed-trace renderer |
