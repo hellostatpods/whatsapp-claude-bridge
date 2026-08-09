@@ -263,10 +263,13 @@ async function handleCommand(jid, text, reply, typing, status) {
                 const title = s.customTitle || s.summary || s.firstPrompt || '(untitled)'
                 const when = new Date(s.lastModified).toLocaleString()
                 const elsewhere = s.cwd && s.cwd !== chat.cwd ? `\n   _in ${s.cwd}_` : ''
-                return `${i + 1}. ${title}\n   _${when}_${elsewhere}`
+                return `${i + 1}. ${title}\n   _${when} · ${s.sessionId}_${elsewhere}`
               })
               .join('\n\n') +
-            '\n\n*/resume <n>* to switch to one.',
+            '\n\n*/resume <n>* to switch to one here, or ' +
+            '`claude --resume <id>` from a terminal — Claude Code\'s own ' +
+            '*/resume* picker won\'t list it (see README), but the id above ' +
+            'still works.',
         )
         return true
       }
@@ -283,7 +286,7 @@ async function handleCommand(jid, text, reply, typing, status) {
         return true
       }
       const title = chosen.customTitle || chosen.summary || chosen.firstPrompt || '(untitled)'
-      await reply(`📂 Resumed: ${title}\n📁 ${chat.cwd}`)
+      await reply(`📂 Resumed: ${title}\n📁 ${chat.cwd}\n🧵 ${chosen.sessionId}`)
       return true
     }
 

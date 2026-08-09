@@ -147,6 +147,17 @@ Two things worth knowing:
   history refers to files there, not necessarily wherever this chat
   happens to be right now.
 
+**The same "programmatic" exclusion applies the other way too.** A session
+this bridge creates — or renames via `/rename` — will never show up in
+Claude Code's own interactive `/resume` picker in a terminal, for the exact
+same reason `/resume` here needs `includeProgrammatic: true` to see it at
+all: terminal `/resume` filters to interactive-only sessions by design, not
+as a bug. It's still a completely real, resumable session — `/resume`'s
+listing shows the full id specifically so you can hand it to
+`claude --resume <id>` (or `-r <id>`) from a terminal, which resumes by id
+directly and isn't subject to the picker's filter. What you lose is
+browsing for it there; what you keep is being able to continue it.
+
 ### Steering a running turn
 
 A normal message sent while the agent is busy queues behind the current
