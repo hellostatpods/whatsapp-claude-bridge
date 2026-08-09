@@ -256,40 +256,66 @@ transient socket blip).
 
 ## Acceptance Criteria
 
-- [ ] `/bg <task>` dispatches an isolated background job (own synthetic
+Split across two PRs — see "Dependencies & Risks" for why the refactor
+lands and is verified on its own first. PR1 items are checked off as
+implemented and manually verified (see that PR's description for exactly
+how each was tested, since this project has no automated test harness
+beyond the CI smoke checks). PR2 items are unchecked until that PR lands.
+
+**PR1 — refactor + basic dispatch/delivery:**
+
+- [x] `/bg <task>` dispatches an isolated background job (own synthetic
       identity, snapshotted `cwd`, no shared `chat.sessionId`) without
       blocking the chat — a normal message sent immediately after still
       gets a normal, un-delayed turn.
-- [ ] `/bg` with no argument replies with usage, matching the pattern of
+- [x] `/bg` with no argument replies with usage, matching the pattern of
       other argument-taking commands.
-- [ ] The dispatch reply echoes back the exact task text that will run.
-- [ ] On completion (success or failure), the bridge sends a
+- [x] The dispatch reply echoes back the exact task text that will run.
+- [x] On completion (success or failure), the bridge sends a
       self-contained result message to the originating chat via `sendTo`,
       restating the task.
-- [ ] Any `SEND_FILE:` the job produces is delivered to the originating
-      chat, not the job's internal identity.
-- [ ] A job hitting a tool call outside its `allowedTools` is denied
-      immediately — no phone prompt, no 5-minute wait.
-- [ ] `AskUserQuestion` from a bg job is denied immediately with a canned
-      message, same as heartbeat.
+- [x] Any `SEND_FILE:` the job produces is delivered to the originating
+      chat, not the job's internal identity. (Implemented, mirroring
+      index.js's own `sendOutboundFiles`; not yet exercised with a real
+      attachment over a live connection — flagged in PR1's test plan.)
+- [x] A job hitting a tool call outside its `allowedTools` is denied
+      immediately — no phone prompt, no 5-minute wait. Required pinning
+      the job's `permissionMode` to `'ask'` rather than leaving it unset:
+      leaving it unset inherits `config.permissionMode`, and the bridge's
+      own `auto` default runs a classifier that can approve calls outside
+      `allowedTools` without ever consulting `canUseTool` — confirmed
+      empirically before the fix (a `Write` call outside `allowedTools`
+      went through anyway under inherited `auto` mode).
+- [x] `AskUserQuestion` from a bg job is denied immediately with a canned
+      message, same as heartbeat (same code path, not independently
+      re-tested).
+- [x] `/jobs` lists the current chat's jobs (id, prompt excerpt, elapsed,
+      status) — jobs from other chats never appear.
+- [x] Finished jobs never become permanent rows in `.bridge-chats.json`,
+      and long-running jobs never suppress heartbeats
+      (`anyChatBusy`/`isBusy` unaffected by bg-job activity) — verified
+      empirically: `anyChatBusy` polled every 100ms stayed `false` for the
+      full duration of a background run.
+
+**PR2 — cancellation, timeout, concurrency, restart survival:**
+
 - [ ] A job exceeding `BG_JOB_TIMEOUT_MINUTES` is interrupted and marked
       `timed out`.
-- [ ] `/jobs` lists the current chat's jobs (id, prompt excerpt, elapsed,
-      status) — jobs from other chats never appear.
 - [ ] `/bg cancel <id>` interrupts a running job and marks it `cancelled`;
       an unknown/already-finished id gets a clear error, not a crash.
 - [ ] Exceeding `BG_MAX_CONCURRENT` or `BG_MAX_CONCURRENT_PER_CHAT`
       rejects the new `/bg` with a clear reply — no silent queueing.
 - [ ] `/status` shows a `+N background job(s) running` line when the chat
       has any active jobs.
-- [ ] Finished jobs never become permanent rows in `.bridge-chats.json`,
-      and long-running jobs never suppress heartbeats
-      (`anyChatBusy`/`isBusy` unaffected by bg-job activity).
+- [ ] Job records persist to `config.bgJobsFile` (PR1 keeps them
+      in-memory only).
 - [ ] On bridge restart, any job persisted as `running` is swept to
       `failed (bridge restarted)` and proactively reported to its origin
       chat — not left to be discovered later.
 - [ ] A `sendTo` that fails because WhatsApp is transiently disconnected
-      is retried rather than silently dropping the result.
+      is retried rather than silently dropping the result. (PR1 stops
+      that failure from mislabeling the job's own status, but doesn't add
+      retry — see `background.js`'s `deliver` error handling.)
 
 ## Dependencies & Risks
 

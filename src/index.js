@@ -43,6 +43,7 @@ import {
   removeSchedule,
   startScheduler,
 } from './schedule.js'
+import { dispatchBackgroundJob, humanizeElapsed, listJobs } from './background.js'
 
 /** Chats currently waiting on a yes/no permission answer from the phone. */
 const pendingAsk = new Map()
@@ -67,6 +68,8 @@ Send anything and I'll work on it in the current directory.
 */plan* — plan first, don't touch anything (*/plan off* to end)
 */status* — where I am and what I'm doing
 */queue* — see what's waiting behind the current turn
+*/bg <task>* — run something in the background, message here when done
+*/jobs* — list this chat's background jobs
 */soul* — show the identity and context I run with
 */skills* — list the skills I know
 */learn [source]* — turn something into a reusable skill
@@ -419,6 +422,40 @@ async function handleCommand(jid, text, reply, typing, status) {
           : '📥 Nothing queued — sent messages run as soon as the current turn is free.',
       )
       return true
+
+    case 'bg': {
+      if (!argument) {
+        await reply(
+          '❌ Usage: */bg <task>* — runs as an isolated background job, ' +
+            "you'll get a message here when it's done. It can't see this " +
+            'conversation, so make the task self-contained.',
+        )
+        return true
+      }
+      const job = dispatchBackgroundJob(jid, chat.cwd, argument)
+      await reply(`🕐 #${job.id} running in the background:\n${argument}`)
+      return true
+    }
+
+    case 'jobs': {
+      const mine = listJobs(jid)
+      await reply(
+        mine.length
+          ? '🕐 *Background jobs*\n\n' +
+              mine
+                .map((j) => {
+                  const oneLine = j.prompt.replace(/\s+/g, ' ').trim()
+                  const icon = { running: '🏃', done: '✅', failed: '❌' }[j.status]
+                  return (
+                    `${icon} #${j.id} ${j.status} (${humanizeElapsed(j)})\n` +
+                    `${oneLine.length > 120 ? `${oneLine.slice(0, 120)}…` : oneLine}`
+                  )
+                })
+                .join('\n\n')
+          : '🕐 No background jobs for this chat.',
+      )
+      return true
+    }
 
     case 'soul':
     case 'context': {
