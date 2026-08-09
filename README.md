@@ -101,6 +101,7 @@ either way.
 | `/cd <path>` | Change working directory (starts a new session) |
 | `/plan` | Plan first, change nothing (`/plan off` to end) |
 | `/status` | Directory, mode, session, whether it's busy |
+| `/queue` | See what's waiting behind the current turn |
 | `/soul` (or `/context`) | Show the identity and context loaded for this chat |
 | `/skills` | List the skills the agent knows |
 | `/learn [source]` | Turn something into a reusable skill |

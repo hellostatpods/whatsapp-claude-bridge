@@ -49,6 +49,7 @@ Send anything and I'll work on it in the current directory.
 */cd <path>* — change the working directory
 */plan* — plan first, don't touch anything (*/plan off* to end)
 */status* — where I am and what I'm doing
+*/queue* — see what's waiting behind the current turn
 */soul* — show the identity and context I run with
 */skills* — list the skills I know
 */learn [source]* — turn something into a reusable skill
@@ -285,6 +286,20 @@ async function handleCommand(jid, text, reply, typing, status) {
         ]
           .filter(Boolean)
           .join('\n'),
+      )
+      return true
+
+    case 'queue':
+      await reply(
+        chat.queue.length
+          ? `📥 *Queued* (${chat.queue.length})\n\n` +
+              chat.queue
+                .map((p, i) => {
+                  const oneLine = p.replace(/\s+/g, ' ').trim()
+                  return `${i + 1}. ${oneLine.length > 120 ? `${oneLine.slice(0, 120)}…` : oneLine}`
+                })
+                .join('\n')
+          : '📥 Nothing queued — sent messages run as soon as the current turn is free.',
       )
       return true
 
