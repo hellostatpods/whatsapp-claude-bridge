@@ -33,6 +33,7 @@ import { startHeartbeat, runHeartbeatOnce, HEARTBEAT_JID } from './heartbeat.js'
 import { liveTrace } from './trace.js'
 import { transcribe, transcriptionAvailable } from './transcribe.js'
 import { speak } from './speak.js'
+import { openTerminalWith } from './terminal-handoff.js'
 import {
   addSchedule,
   humanizeMs,
@@ -59,6 +60,7 @@ Send anything and I'll work on it in the current directory.
 */new* — start a fresh session (drops context)
 */rename <title>* — give the current session a name
 */resume* — list past sessions for this directory (*/resume <n>* to switch)
+*/pickup* — open a Terminal window on this Mac, already resuming this session
 */stop* — interrupt what I'm doing
 */steer <text>* — add or change direction on the running turn, without stopping it
 */cd <path>* — change the working directory
@@ -293,6 +295,34 @@ async function handleCommand(jid, text, reply, typing, status) {
       }
       const title = chosen.customTitle || chosen.summary || chosen.firstPrompt || '(untitled)'
       await reply(`📂 Resumed: ${title}\n📁 ${chat.cwd}\n\n\`claude --resume ${chosen.sessionId}\``)
+      return true
+    }
+
+    case 'pickup': {
+      if (!chat.sessionId) {
+        await reply('❌ No session yet for this chat — send a message first.')
+        return true
+      }
+
+      const fallback =
+        `\`claude --resume ${chat.sessionId}\`\n` +
+        `_Tap and hold to copy, then \`cd ${chat.cwd}\` first if your terminal isn't already there._`
+
+      if (process.platform !== 'darwin') {
+        await reply(
+          '❌ /pickup opens a Terminal window on the Mac itself — macOS only.\n\n' +
+            `On this platform, copy this instead:\n\n${fallback}`,
+        )
+        return true
+      }
+
+      try {
+        await openTerminalWith(chat.cwd, chat.sessionId)
+        await reply(`🖥️ Opening a Terminal window on the Mac, resuming this session in ${chat.cwd}…`)
+      } catch (err) {
+        console.error('   ✗ pickup failed:', err?.message ?? err)
+        await reply(`❌ Couldn't open Terminal automatically: ${err?.message ?? err}\n\n${fallback}`)
+      }
       return true
     }
 

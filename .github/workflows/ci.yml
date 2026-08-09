@@ -35,7 +35,7 @@ jobs:
         # this smoke check possible without mocking Baileys or the SDK.
         run: |
           ALLOW_FROM=15551234567 node -e "
-            const mods = ['agent','config','context','groups','heartbeat','learn','schedule','speak','trace','transcribe','whatsapp'];
+            const mods = ['agent','config','context','groups','heartbeat','learn','schedule','speak','terminal-handoff','trace','transcribe','whatsapp'];
             for (const m of mods) await import('./src/' + m + '.js');
             console.log('imported:', mods.join(', '));
           "
