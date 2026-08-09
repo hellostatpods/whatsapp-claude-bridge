@@ -36,9 +36,50 @@ function markCwdTrusted(cwd) {
   }
 }
 
+const tmuxSlug = (jid) => jid.replace(/[^a-zA-Z0-9_-]/g, '-')
+
+async function tmuxAvailable() {
+  try {
+    await run('tmux', ['-V'])
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function listTmuxSessions() {
+  try {
+    const { stdout } = await run('tmux', ['list-sessions', '-F', '#{session_name}'])
+    return stdout.split('\n').filter(Boolean)
+  } catch {
+    return [] // no tmux server running yet — nothing to list
+  }
+}
+
 /**
- * Open a new Terminal.app window on this Mac already running
- * `claude --resume <sessionId>` in `cwd`.
+ * Kill any tmux session left over from a previous sessionId for this chat.
+ * `/new` or `/resume <n>` moves the chat's own bookkeeping on to a
+ * different session, but without this the old session's `claude` process
+ * — and the tmux session hosting it — would just keep running in the
+ * background indefinitely. Deferred to the next `/pickup` call rather than
+ * done eagerly at the moment the chat switches: that's the point at which
+ * reusing the terminal actually matters, and it means a session someone's
+ * still actively attached to in an open window is never killed out from
+ * under them just because the WhatsApp side moved on.
+ */
+async function killStaleTmuxSessions(jid, keepName) {
+  const prefix = `wa-bridge-${tmuxSlug(jid)}--`
+  const names = await listTmuxSessions()
+  for (const name of names) {
+    if (name.startsWith(prefix) && name !== keepName) {
+      await run('tmux', ['kill-session', '-t', name]).catch(() => {})
+    }
+  }
+}
+
+/**
+ * Open a new Terminal.app window on this Mac already running (or
+ * reattaching to) `claude --resume <sessionId>` in `cwd`.
  *
  * Deliberately `open -a Terminal <script>` rather than
  * `osascript ... tell application "Terminal" to do script`: `open` goes
@@ -47,18 +88,35 @@ function markCwdTrusted(cwd) {
  * permission prompt AppleScript would. A real Terminal window also sources
  * the user's actual shell rc files, sidestepping the minimal launchd PATH
  * problem documented in the README.
+ *
+ * When tmux is available, the actual `claude` process runs inside a tmux
+ * session named after this chat rather than directly in the Terminal
+ * window, so closing the window doesn't kill it — the next /pickup
+ * reattaches to the exact same live process instead of starting fresh.
+ * Falls back to running `claude` directly (the original, non-persistent
+ * behavior) when tmux isn't installed.
  */
-export async function openTerminalWith(cwd, sessionId) {
+export async function openTerminalWith(jid, cwd, sessionId) {
   markCwdTrusted(cwd)
 
   const dir = mkdtempSync(join(tmpdir(), 'wa-bridge-pickup-'))
   const scriptPath = join(dir, 'resume.command')
-  writeFileSync(
-    scriptPath,
-    `#!/bin/zsh\n` +
+
+  let body
+  if (await tmuxAvailable()) {
+    const name = `wa-bridge-${tmuxSlug(jid)}--${sessionId}`
+    await killStaleTmuxSessions(jid, name)
+    body =
+      `#!/bin/zsh\n` +
+      `tmux new-session -A -s ${shQuote(name)} -c ${shQuote(cwd)} claude --resume ${shQuote(sessionId)}\n`
+  } else {
+    body =
+      `#!/bin/zsh\n` +
       `echo "resuming ${sessionId} in $(pwd)"\n` +
-      `cd ${shQuote(cwd)} && exec claude --resume ${shQuote(sessionId)}\n`,
-  )
+      `cd ${shQuote(cwd)} && exec claude --resume ${shQuote(sessionId)}\n`
+  }
+
+  writeFileSync(scriptPath, body)
   chmodSync(scriptPath, 0o700)
   await run('open', ['-a', 'Terminal', scriptPath])
   setTimeout(() => rmSync(dir, { recursive: true, force: true }), 10_000)

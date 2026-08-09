@@ -181,6 +181,17 @@ extra permission. It also means the new window sources your actual shell
 profile, sidestepping the minimal `PATH` a launchd job gets by default (see
 "Running it always-on" below).
 
+If `tmux` is installed, the `claude` process actually runs inside a tmux
+session named after the chat rather than directly in the Terminal window —
+closing the window doesn't kill it, and the next `/pickup` reattaches to
+that same live process instead of starting a fresh one. `/new` or
+`/resume <n>` moves the chat on to a different session id; the old tmux
+session is left running until the next `/pickup`, at which point it's
+killed in favor of the new one — so a session you're still sitting in front
+of is never pulled out from under you just because the WhatsApp side moved
+on. Without `tmux` on `PATH`, `/pickup` falls back to running `claude`
+directly in the window, same as before.
+
 If opening Terminal fails for any reason, or the bridge isn't running on
 macOS, `/pickup` falls back to the same copy-pasteable `claude --resume <id>`
 line `/resume` and `/rename` already show — it never leaves you worse off
