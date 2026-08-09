@@ -245,7 +245,12 @@ async function handleCommand(jid, text, reply, typing, status) {
         await reply('❌ No session yet for this chat — send a message first.')
         return true
       }
-      await reply(`✏️ Renamed: ${argument}`)
+      await reply(
+        `✏️ Renamed: ${argument}\n🧵 ${chat.sessionId}\n\n` +
+          '_Use the id above with `claude --resume <id>` in a terminal — ' +
+          "the title itself isn't a valid --resume argument, and a wrong " +
+          'one fails silently: you get a fresh conversation with no error._',
+      )
       return true
     }
 
