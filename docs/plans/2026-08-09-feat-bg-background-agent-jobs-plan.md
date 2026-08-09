@@ -125,27 +125,50 @@ new session (`/new`) or a different cwd (`/resume <n>`, which can switch
 `chat.cwd` — `agent.js:200`) with no memory `/bg` was ever invoked, because
 it genuinely wasn't part of that session.
 
-### Permissions — nobody's watching
+### Permissions — full parity with the live chat (revised from v1)
 
-The live-chat `canUseTool` path (`agent.js:332`) assumes a phone will
-answer within `ASK_TIMEOUT_MS` (`index.js:83`, 5 minutes) before
-auto-denying. `schedule.js` has a latent version of this same gap: if a
-schedule's `allowedTools` is left unset, a fired escalation falls through
-to that same 5-minute wait even though nobody's watching a schedule fire
-either. `/bg` should not repeat it:
+**v1 shipped** (PR1) with `/bg` hard-denying anything outside a fixed
+`BG_ALLOWED_TOOLS` list, no phone round-trip at all — the reasoning below
+this note is what PR1 actually built. After PR1 landed, real usage
+surfaced that this was too restrictive (`Write`/`Edit` blocked while
+`Bash` — in the list — could trivially write anyway, an inconsistency
+users noticed immediately) and the decision was made to give `/bg` **full
+permission parity with the live chat** instead: same `permissionMode`
+(inherits `config.permissionMode`, not pinned to anything job-specific),
+same tool access, same ability to escalate a risky call to WhatsApp and
+wait for yes/no, rather than a flat deny.
 
-- `/bg` always runs with an explicit `allowedTools` list (mirroring
-  heartbeat's approach, `heartbeat.js:88`).
-- Anything outside that list is hard-denied immediately, like heartbeat's
-  `onAsk: async () => false` (`heartbeat.js:81`) — no phone round-trip, no
-  wasted concurrency slot.
-- `AskUserQuestion` gets the same canned-deny treatment as heartbeat's
-  `onAskChoice` (`heartbeat.js:82`).
-- The live chat's `chat.permissionMode` (e.g. `/plan`, `index.js:384`) is
-  **not** inherited — a bg job always runs under its own explicit
-  `allowedTools`-gated mode, regardless of what mode the launching chat
-  happens to be in. (Otherwise a `/bg` launched from a chat in plan mode
-  would silently do nothing, which defeats the point.)
+This is a bigger change than a config tweak: the live-chat `canUseTool`
+path's `askPermission`/`pendingAsk` (`index.js:86-107` as originally
+built) was a `Map<jid, single pending ask>` — safe when only one turn per
+chat could ever be asking something. Once a bg job can also ask, two
+questions can be live on the same jid at once (the chat's own turn and a
+job's, or two jobs), and the original single-entry map would let the
+second `set()` silently overwrite the first, orphaning whichever asked
+first, or worse, let an ordinary reply get consumed as the answer to a
+question the person never noticed.
+
+Fixed by extracting the ask machinery into `src/ask.js` and turning
+`pendingAsk` into a **per-jid FIFO queue**: only the front entry's
+question has actually been sent; anything queued behind it waits its
+turn and only gets sent once it reaches the front. `onMessage` always
+answers exactly the front entry (`consumePendingAsk`), so "the next
+message answers the pending question" stays unambiguous no matter how
+many things are queued behind it. A bg job's questions are prefixed with
+its job id (`🕐 #3 needs a decision: …`) so it's clear which pending
+question is which once more than one can be queued at a time.
+
+`BG_ALLOWED_TOOLS` is removed — a bg job's `permissionMode` is left unset,
+same as any other `getChat`-less turn (mirrors how a normal chat turn
+itself works), inheriting `config.permissionMode`.
+
+The live chat's `chat.permissionMode` (e.g. `/plan`, `index.js:384`) is
+still **not** inherited by a bg job — it always starts from
+`config.permissionMode`, not whatever per-chat override the launching
+chat happens to have. (A `/bg` launched from a chat in plan mode
+shouldn't silently do nothing, which is what inheriting `/plan` would
+cause — there'd be no live turn for an `ExitPlanMode` approval to hand
+back into.)
 
 ### Concurrency limits
 
@@ -299,6 +322,15 @@ beyond the CI smoke checks). PR2 items are unchecked until that PR lands.
 
 **PR2 — cancellation, timeout, concurrency, restart survival:**
 
+- [x] Bg jobs run with full permission parity to the live chat (same
+      `permissionMode`, same tool access, same phone-escalation instead of
+      a flat deny) — added mid-PR2 after real usage showed the original
+      `BG_ALLOWED_TOOLS` hard-deny scope was too restrictive (`Write`
+      blocked while `Bash` could trivially write anyway). Required
+      changing `pendingAsk` from one-entry-per-jid to a per-jid FIFO
+      queue in the new `src/ask.js`, verified directly: two concurrent
+      asks on the same jid serialize correctly (second isn't sent until
+      the first resolves), and an unrelated jid is unaffected.
 - [ ] A job exceeding `BG_JOB_TIMEOUT_MINUTES` is interrupted and marked
       `timed out`.
 - [ ] `/bg cancel <id>` interrupts a running job and marks it `cancelled`;
