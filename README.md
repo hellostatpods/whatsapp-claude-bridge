@@ -146,6 +146,11 @@ Two things worth knowing:
   list, and resuming it moves the chat's cwd to match — the session's
   history refers to files there, not necessarily wherever this chat
   happens to be right now.
+- **The title from `/rename` is not a `--resume` argument — only the id
+  is.** `/rename`'s own confirmation shows the id alongside the title for
+  exactly this reason. `claude --resume <a wrong or non-existent id>`
+  doesn't error: it silently starts a brand-new conversation with no
+  warning, which reads as "resume did nothing" rather than a clear failure.
 
 **The same "programmatic" exclusion applies the other way too.** A session
 this bridge creates — or renames via `/rename` — will never show up in
