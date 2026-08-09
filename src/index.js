@@ -42,7 +42,15 @@ import {
   removeSchedule,
   startScheduler,
 } from './schedule.js'
-import { dispatchBackgroundJob, humanizeElapsed, listJobs } from './background.js'
+import {
+  cancelJob,
+  dispatchBackgroundJob,
+  humanizeElapsed,
+  listJobs,
+  pruneOldJobs,
+  runningJobCount,
+  sweepStaleJobs,
+} from './background.js'
 import { askChoice, askPermission, consumePendingAsk } from './ask.js'
 
 const HELP = `*Claude Code over WhatsApp*
@@ -60,6 +68,7 @@ Send anything and I'll work on it in the current directory.
 */status* — where I am and what I'm doing
 */queue* — see what's waiting behind the current turn
 */bg <task>* — run something in the background, message here when done
+*/bg cancel <id>* — stop a background job
 */jobs* — list this chat's background jobs
 */soul* — show the identity and context I run with
 */skills* — list the skills I know
@@ -341,6 +350,7 @@ async function handleCommand(jid, text, reply, typing, status) {
           `🧵 ${chat.sessionId ? `${chat.sessionId.slice(0, 8)}…` : 'no session yet'}`,
           chat.running ? '🏃 working' : '💤 idle',
           chat.queue.length ? `📥 ${chat.queue.length} queued` : null,
+          runningJobCount(jid) ? `🕐 ${runningJobCount(jid)} background job(s) running` : null,
         ]
           .filter(Boolean)
           .join('\n'),
@@ -362,15 +372,36 @@ async function handleCommand(jid, text, reply, typing, status) {
       return true
 
     case 'bg': {
+      const cancelMatch = /^cancel\s+(\d+)$/i.exec(argument)
+      if (cancelMatch) {
+        const id = Number(cancelMatch[1])
+        const result = cancelJob(jid, id)
+        await reply(
+          result === 'cancelling'
+            ? `🛑 #${id} cancelling…`
+            : result === 'not-found'
+              ? `❌ No job #${id} for this chat — see */jobs* for ids.`
+              : `❌ #${id} already ${result} — nothing to cancel.`,
+        )
+        return true
+      }
+
       if (!argument) {
         await reply(
           '❌ Usage: */bg <task>* — runs as an isolated background job, ' +
             "you'll get a message here when it's done. It can't see this " +
-            'conversation, so make the task self-contained.',
+            "conversation, so make the task self-contained. */bg cancel <id>* " +
+            'stops one.',
         )
         return true
       }
       const job = dispatchBackgroundJob(jid, chat.cwd, argument)
+      if (!job) {
+        await reply(
+          '❌ Too many background jobs running right now — see */jobs*, or try again shortly.',
+        )
+        return true
+      }
       await reply(`🕐 #${job.id} running in the background:\n${argument}`)
       return true
     }
@@ -383,7 +414,13 @@ async function handleCommand(jid, text, reply, typing, status) {
               mine
                 .map((j) => {
                   const oneLine = j.prompt.replace(/\s+/g, ' ').trim()
-                  const icon = { running: '🏃', done: '✅', failed: '❌' }[j.status]
+                  const icon = {
+                    running: '🏃',
+                    done: '✅',
+                    failed: '❌',
+                    cancelled: '🛑',
+                    'timed out': '⌛',
+                  }[j.status]
                   return (
                     `${icon} #${j.id} ${j.status} (${humanizeElapsed(j)})\n` +
                     `${oneLine.length > 120 ? `${oneLine.slice(0, 120)}…` : oneLine}`
@@ -647,7 +684,17 @@ startScheduler({
   },
 })
 
-connect({ onMessage }).catch((err) => {
+connect({
+  onMessage,
+  // Any /bg job persisted as still 'running' didn't survive the restart —
+  // report it now that there's a connection to send on. Also prunes
+  // finished job records past BG_JOB_RETENTION_DAYS, same cadence as the
+  // media/tmux sweeps above.
+  onConnected: () => {
+    pruneOldJobs()
+    sweepStaleJobs().catch((err) => console.error('   ✗ bg job restart sweep failed:', err?.message ?? err))
+  },
+}).catch((err) => {
   console.error('Failed to start:', err)
   process.exit(1)
 })
