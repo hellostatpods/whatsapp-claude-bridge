@@ -97,6 +97,8 @@ either way.
 | Command | What it does |
 | --- | --- |
 | `/new` | Fresh session — drops all context |
+| `/rename <title>` | Give the current session a name |
+| `/resume` | List past sessions for this directory (`/resume <n>` to switch) |
 | `/stop` | Interrupt the current turn |
 | `/steer <text>` | Add or change direction on the running turn, without stopping it |
 | `/cd <path>` | Change working directory (starts a new session) |
@@ -120,6 +122,30 @@ A chat's cwd, session, and `/plan` state survive a restart — a launchd (or
 systemd) respawn or crash resumes the conversation instead of dropping back
 to `WORKDIR` with no session. What's lost is only whatever turn was in
 flight and anything still queued.
+
+### Naming and resuming sessions
+
+`/rename <title>` and `/resume` are the same session bookkeeping Claude
+Code's own interactive `/rename` and `/resume` do — the bridge just calls
+the SDK's `renameSession`/`listSessions` directly, on the same on-disk
+session store, rather than reimplementing anything.
+
+`/resume` lists past sessions for the chat's current directory, most recent
+first, with whatever title they have — a custom one from `/rename`, or the
+auto-generated summary otherwise. `/resume <n>` switches this chat onto
+that session.
+
+Two things worth knowing:
+- **Every session this bridge creates is a "programmatic" one** (an SDK
+  session, not an interactive-terminal one), so `/resume` has to ask
+  `listSessions` for those explicitly — Claude Code's own IDE-parity default
+  excludes them, which would otherwise make `/resume` list nothing at all.
+- **A listed session's directory can differ from this chat's.** `listSessions`
+  includes sibling git worktrees of the same repo by default, and each
+  worktree has its own cwd. A candidate from elsewhere is marked in the
+  list, and resuming it moves the chat's cwd to match — the session's
+  history refers to files there, not necessarily wherever this chat
+  happens to be right now.
 
 ### Steering a running turn
 

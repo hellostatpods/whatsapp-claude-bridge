@@ -14,7 +14,19 @@ import {
   setTyping,
   statusChannel,
 } from './whatsapp.js'
-import { anyChatBusy, effectiveMode, getChat, interrupt, persistChats, resetChat, runTurn, steer } from './agent.js'
+import {
+  anyChatBusy,
+  effectiveMode,
+  getChat,
+  interrupt,
+  listResumeCandidates,
+  persistChats,
+  renameCurrentSession,
+  resetChat,
+  resumeSession,
+  runTurn,
+  steer,
+} from './agent.js'
 import { loadContext, CONTEXT_FILES } from './context.js'
 import { learnPrompt } from './learn.js'
 import { startHeartbeat, runHeartbeatOnce, HEARTBEAT_JID } from './heartbeat.js'
@@ -45,6 +57,8 @@ const HELP = `*Claude Code over WhatsApp*
 Send anything and I'll work on it in the current directory.
 
 */new* — start a fresh session (drops context)
+*/rename <title>* — give the current session a name
+*/resume* — list past sessions for this directory (*/resume <n>* to switch)
 */stop* — interrupt what I'm doing
 */steer <text>* — add or change direction on the running turn, without stopping it
 */cd <path>* — change the working directory
@@ -221,6 +235,57 @@ async function handleCommand(jid, text, reply, typing, status) {
       resetChat(jid)
       await reply('🆕 Fresh session. Previous context dropped.')
       return true
+
+    case 'rename': {
+      if (!argument) {
+        await reply('❌ Usage: */rename <title>* — renames the current session.')
+        return true
+      }
+      if (!(await renameCurrentSession(jid, argument))) {
+        await reply('❌ No session yet for this chat — send a message first.')
+        return true
+      }
+      await reply(`✏️ Renamed: ${argument}`)
+      return true
+    }
+
+    case 'resume': {
+      if (!argument) {
+        const candidates = await listResumeCandidates(jid)
+        if (!candidates.length) {
+          await reply('📂 No other sessions found for this directory.')
+          return true
+        }
+        await reply(
+          '📂 *Sessions here*\n\n' +
+            candidates
+              .map((s, i) => {
+                const title = s.customTitle || s.summary || s.firstPrompt || '(untitled)'
+                const when = new Date(s.lastModified).toLocaleString()
+                const elsewhere = s.cwd && s.cwd !== chat.cwd ? `\n   _in ${s.cwd}_` : ''
+                return `${i + 1}. ${title}\n   _${when}_${elsewhere}`
+              })
+              .join('\n\n') +
+            '\n\n*/resume <n>* to switch to one.',
+        )
+        return true
+      }
+
+      const n = Number(argument)
+      if (Number.isNaN(n)) {
+        await reply('❌ Usage: */resume* to list, then */resume <n>* to switch.')
+        return true
+      }
+      if (chat.running) await interrupt(jid)
+      const chosen = resumeSession(jid, n)
+      if (!chosen) {
+        await reply('❌ No such session — run */resume* again to refresh the list.')
+        return true
+      }
+      const title = chosen.customTitle || chosen.summary || chosen.firstPrompt || '(untitled)'
+      await reply(`📂 Resumed: ${title}\n📁 ${chat.cwd}`)
+      return true
+    }
 
     case 'stop':
       await reply((await interrupt(jid)) ? '⏹ Stopping…' : 'Nothing running.')
