@@ -3,6 +3,7 @@ import { promisify } from 'node:util'
 import { mkdtempSync, writeFileSync, readFileSync, chmodSync, rmSync } from 'node:fs'
 import { tmpdir, homedir } from 'node:os'
 import { join } from 'node:path'
+import { config } from './config.js'
 
 const run = promisify(execFile)
 
@@ -36,6 +37,8 @@ function markCwdTrusted(cwd) {
   }
 }
 
+const WA_BRIDGE_PREFIX = 'wa-bridge-'
+
 const tmuxSlug = (jid) => jid.replace(/[^a-zA-Z0-9_-]/g, '-')
 
 async function tmuxAvailable() {
@@ -68,12 +71,51 @@ async function listTmuxSessions() {
  * under them just because the WhatsApp side moved on.
  */
 async function killStaleTmuxSessions(jid, keepName) {
-  const prefix = `wa-bridge-${tmuxSlug(jid)}--`
+  const prefix = `${WA_BRIDGE_PREFIX}${tmuxSlug(jid)}--`
   const names = await listTmuxSessions()
   for (const name of names) {
     if (name.startsWith(prefix) && name !== keepName) {
       await run('tmux', ['kill-session', '-t', name]).catch(() => {})
     }
+  }
+}
+
+/**
+ * Kill any wa-bridge tmux session nobody has reattached to in
+ * config.tmuxSessionMaxIdleDays days. `killStaleTmuxSessions` only retires a
+ * session when its own chat's /new or /resume moves on to a different one —
+ * a chat that just goes quiet, or a one-off manual test, would otherwise
+ * leave its session running forever. Attached sessions are never touched,
+ * for the same reason killStaleTmuxSessions leaves them alone: a window
+ * someone's actually sitting in front of is never pulled out from under
+ * them just because it's been idle a while on the WhatsApp side.
+ *
+ * Best-effort and silent, like sweepOldMedia in whatsapp.js — called on
+ * every connect rather than its own timer, since the bridge already
+ * reconnects regularly and a missed sweep just runs on the next one.
+ */
+export async function sweepIdleTmuxSessions() {
+  if (!config.tmuxSessionMaxIdleDays) return
+  if (!(await tmuxAvailable())) return
+
+  let stdout
+  try {
+    ;({ stdout } = await run('tmux', [
+      'list-sessions',
+      '-F',
+      '#{session_name} #{session_activity} #{session_attached}',
+    ]))
+  } catch {
+    return // no tmux server running — nothing to sweep
+  }
+
+  const cutoff = Date.now() / 1000 - config.tmuxSessionMaxIdleDays * 86_400
+  for (const line of stdout.split('\n').filter(Boolean)) {
+    const [name, activity, attached] = line.split(' ')
+    if (!name.startsWith(WA_BRIDGE_PREFIX)) continue
+    if (attached !== '0') continue
+    if (Number(activity) >= cutoff) continue
+    await run('tmux', ['kill-session', '-t', name]).catch(() => {})
   }
 }
 
@@ -104,7 +146,7 @@ export async function openTerminalWith(jid, cwd, sessionId) {
 
   let body
   if (await tmuxAvailable()) {
-    const name = `wa-bridge-${tmuxSlug(jid)}--${sessionId}`
+    const name = `${WA_BRIDGE_PREFIX}${tmuxSlug(jid)}--${sessionId}`
     await killStaleTmuxSessions(jid, name)
     body =
       `#!/bin/zsh\n` +

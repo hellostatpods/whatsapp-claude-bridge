@@ -14,6 +14,7 @@ import { basename, extname, join } from 'node:path'
 import { createHash, randomBytes } from 'node:crypto'
 import { config } from './config.js'
 import { isAddressedToBot } from './groups.js'
+import { sweepIdleTmuxSessions } from './terminal-handoff.js'
 
 const logger = pino({ level: process.env.BAILEYS_LOG ?? 'silent' })
 
@@ -526,6 +527,7 @@ export async function connect({ onMessage }) {
 
     if (connection === 'open') {
       sweepOldMedia()
+      sweepIdleTmuxSessions().catch((err) => console.error('   ✗ tmux sweep failed:', err?.message ?? err))
       console.log(`✅ Connected as ${sock.user?.id ?? 'unknown'}`)
       console.log(`   Working directory: ${config.workdir}`)
       console.log(`   Permission mode:   ${config.permissionMode}`)
