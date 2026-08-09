@@ -165,12 +165,19 @@ after another; a 5-minute-unanswered poll reports as "no answer" rather than
 blocking the turn indefinitely.
 
 This works by reimplementing poll-vote decryption against Baileys' own
-exported primitives (`decryptPollVote`, `getKeyAuthor`) — the automatic path
-for it is commented out in the installed Baileys version (see
+exported primitive (`decryptPollVote`) — the automatic path for it is
+commented out in the installed Baileys version (see
 `node_modules/baileys/lib/Utils/process-message.js`, marked "TODO: Remove
 entirely"), so `whatsapp.js` hooks the raw `pollUpdateMessage` event itself
 rather than relying on the (never-fired) decoded event Baileys normally
 provides for this.
+
+The decryption identities matter here: under LID addressing (the default for
+direct chats today), the JIDs that went into the vote's crypto derivation are
+the LID form for both the poll creator and the voter — not the phone-number
+"Alt" JID carried alongside it for display. Baileys' own `getKeyAuthor`
+helper prefers the Alt form, which silently fails decryption for exactly this
+reason; `whatsapp.js` resolves the LID pair itself instead.
 
 ### Scheduling and multiple people
 

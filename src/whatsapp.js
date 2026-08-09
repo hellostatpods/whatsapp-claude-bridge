@@ -4,7 +4,6 @@ import makeWASocket, {
   decryptPollVote,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
-  getKeyAuthor,
   jidNormalizedUser,
   useMultiFileAuthState,
 } from 'baileys'
@@ -387,7 +386,7 @@ export async function broadcast(body) {
 
 /**
  * Polls awaiting a vote, keyed by the poll message's own id.
- * @type {Map<string, {pollEncKey: Buffer, pollCreatorJid: string, options: string[], resolve: (labels: string[]|null) => void}>}
+ * @type {Map<string, {pollEncKey: Buffer, options: string[], resolve: (labels: string[]|null) => void}>}
  */
 const pendingPolls = new Map()
 
@@ -431,7 +430,6 @@ export async function sendPollAndAwaitVote(jid, { question, options, selectableC
 
     pendingPolls.set(pollMsgId, {
       pollEncKey: messageSecret,
-      pollCreatorJid: jidNormalizedUser(currentSock.user?.id),
       options,
       resolve: (labels) => {
         clearTimeout(timer)
@@ -442,6 +440,23 @@ export async function sendPollAndAwaitVote(jid, { question, options, selectableC
   })
 }
 
+/**
+ * The identities a poll vote's crypto derivation actually used: under LID
+ * addressing (the default for direct chats today) that's the LID for both
+ * sides, not the PN "Alt" carried alongside it for display/logging —
+ * Baileys' own `getKeyAuthor` prefers the Alt form, which is why using it
+ * here silently failed decryption (confirmed empirically: of all four
+ * PN/LID combinations, only both-LID decrypts when addressingMode is 'lid').
+ */
+function voteIdentities(sock, msg) {
+  const lidMode = msg.key.addressingMode === 'lid'
+  const me = lidMode && sock.user?.lid ? jidNormalizedUser(sock.user.lid) : jidNormalizedUser(sock.user?.id)
+  const them = lidMode
+    ? msg.key.participant || msg.key.remoteJid
+    : msg.key.participantAlt || msg.key.remoteJidAlt || msg.key.participant || msg.key.remoteJid
+  return { me, them }
+}
+
 /** Handle an inbound pollUpdateMessage (a vote) against a poll we're tracking. */
 function handlePollVote(sock, msg) {
   const update = msg.message?.pollUpdateMessage
@@ -450,12 +465,12 @@ function handlePollVote(sock, msg) {
   if (!pending) return // Not a poll we sent, or it already resolved/timed out.
 
   try {
-    const voterJid = getKeyAuthor(msg.key, jidNormalizedUser(sock.user?.id))
+    const { me, them } = voteIdentities(sock, msg)
     const vote = decryptPollVote(update.vote, {
       pollEncKey: pending.pollEncKey,
-      pollCreatorJid: pending.pollCreatorJid,
+      pollCreatorJid: me,
       pollMsgId: creationKey.id,
-      voterJid,
+      voterJid: them,
     })
     const labels = resolveVoteLabels(vote.selectedOptions, pending.options)
     pending.resolve(labels.length ? labels : null)
