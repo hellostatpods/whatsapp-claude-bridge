@@ -107,6 +107,7 @@ either way.
 | `/status` | Directory, mode, session, whether it's busy |
 | `/queue` | See what's waiting behind the current turn |
 | `/bg <task>` | Run something in the background — message here when it's done |
+| `/bg cancel <id>` | Stop a background job |
 | `/jobs` | List this chat's background jobs |
 | `/soul` (or `/context`) | Show the identity and context loaded for this chat |
 | `/skills` | List the skills the agent knows |
@@ -241,6 +242,19 @@ job is labeled with its job id (`🕐 #3 needs a decision: …`) and queues
 behind any other question already pending in that chat — including the live
 chat's own — so two questions can never land on top of each other and turn
 your next ordinary message into an accidental "no."
+
+Jobs are bounded a few ways, all configurable: `BG_JOB_TIMEOUT_MINUTES`
+(default 30) interrupts a job that's been running too long and marks it
+`timed out`; `BG_MAX_CONCURRENT` / `BG_MAX_CONCURRENT_PER_CHAT` (default 3 /
+2) cap how many can run at once, rejecting a new `/bg` outright rather than
+queueing it once either limit is hit. `/bg cancel <id>` stops a specific
+job early. Job records persist to `BG_JOBS_FILE` — one still marked running
+when the bridge restarts didn't actually survive (there's no way to resume
+a specific in-flight turn, only a session, and `/bg` jobs don't use session
+continuity), so it's swept to `failed` and reported on the next connect
+rather than left silently stuck; finished records past
+`BG_JOB_RETENTION_DAYS` (default 7) are pruned the same way `MEDIA_DIR` and
+tmux sessions are.
 
 ### Attachments, voice notes, and spoken replies
 

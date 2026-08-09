@@ -331,23 +331,49 @@ beyond the CI smoke checks). PR2 items are unchecked until that PR lands.
       queue in the new `src/ask.js`, verified directly: two concurrent
       asks on the same jid serialize correctly (second isn't sent until
       the first resolves), and an unrelated jid is unaffected.
-- [ ] A job exceeding `BG_JOB_TIMEOUT_MINUTES` is interrupted and marked
-      `timed out`.
-- [ ] `/bg cancel <id>` interrupts a running job and marks it `cancelled`;
+- [x] A job exceeding `BG_JOB_TIMEOUT_MINUTES` is interrupted and marked
+      `timed out`. Required a fix beyond the original design: testing
+      showed `interrupt()` doesn't reliably make `runAgentQuery`'s promise
+      *reject* — the SDK can end an aborted turn via a plain non-success
+      `result` message that the loop just breaks out of normally. The
+      `cancelRequested`/`timedOut` flags are now checked on both the
+      resolve and reject paths (a single `settle()` helper), not only on
+      a caught error, otherwise a cleanly-resolved timeout/cancel was
+      mislabeled `done`.
+- [x] `/bg cancel <id>` interrupts a running job and marks it `cancelled`;
       an unknown/already-finished id gets a clear error, not a crash.
-- [ ] Exceeding `BG_MAX_CONCURRENT` or `BG_MAX_CONCURRENT_PER_CHAT`
+      Verified end-to-end: dispatched a multi-step job, cancelled it ~1.5s
+      in, confirmed final status was `cancelled` (not `done`/`failed`).
+      Note: `interrupt()` isn't always fast — the same run in testing took
+      ~46s to actually stop once the current tool/text-generation step
+      finished. Pre-existing characteristic of the same `interrupt()`
+      mechanism `/stop` already uses, not something new here.
+- [x] Exceeding `BG_MAX_CONCURRENT` or `BG_MAX_CONCURRENT_PER_CHAT`
       rejects the new `/bg` with a clear reply — no silent queueing.
-- [ ] `/status` shows a `+N background job(s) running` line when the chat
+      Verified both caps independently (global cap rejects a 3rd job
+      across different chats; per-chat cap rejects a 2nd job from the
+      same chat while a different chat is unaffected).
+- [x] `/status` shows a `+N background job(s) running` line when the chat
       has any active jobs.
-- [ ] Job records persist to `config.bgJobsFile` (PR1 keeps them
-      in-memory only).
-- [ ] On bridge restart, any job persisted as `running` is swept to
-      `failed (bridge restarted)` and proactively reported to its origin
-      chat — not left to be discovered later.
+- [x] Job records persist to `config.bgJobsFile`.
+- [x] On bridge restart, any job persisted as `running` is swept to
+      `failed` and proactively reported to its origin chat via
+      `sweepStaleJobs()` (called from a new `onConnected` hook on
+      `connect()`, avoiding a circular import between `whatsapp.js` and
+      `background.js`) — not left to be discovered later. Verified by
+      simulating a crash (killing the process mid-job) and confirming a
+      fresh load correctly reclassifies the stale `running` row as
+      `failed` before any connection exists to notify on.
+      Finished records past `BG_JOB_RETENTION_DAYS` are also pruned at
+      the same point (`pruneOldJobs()`), same pattern as
+      `MEDIA_RETENTION_DAYS`/`TMUX_SESSION_MAX_IDLE_DAYS` — verified
+      directly.
 - [ ] A `sendTo` that fails because WhatsApp is transiently disconnected
-      is retried rather than silently dropping the result. (PR1 stops
-      that failure from mislabeling the job's own status, but doesn't add
-      retry — see `background.js`'s `deliver` error handling.)
+      is retried rather than silently dropping the result. Still not
+      done — PR1's fix stops that failure from mislabeling the job's own
+      status, but doesn't add retry. Deferred again; not blocking since
+      it only affects delivery of an already-computed result, not the
+      job's own correctness.
 
 ## Dependencies & Risks
 

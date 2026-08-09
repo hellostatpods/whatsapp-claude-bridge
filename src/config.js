@@ -120,6 +120,21 @@ export const config = {
   chatsStateFile: resolve(process.env.CHATS_STATE_FILE ?? './.bridge-chats.json'),
   // Where scheduled (/at, /every) prompts are persisted across restarts.
   schedulesFile: resolve(process.env.SCHEDULES_FILE ?? './.bridge-schedules.json'),
+  // Where /bg job records are persisted across restarts — see background.js.
+  bgJobsFile: resolve(process.env.BG_JOBS_FILE ?? './.bridge-bg-jobs.json'),
+  // A /bg job running longer than this is interrupted and marked timed out.
+  // Nobody is watching an unattended job's wall-clock time the way maxTurns
+  // already bounds its tool-call count. 0 disables the timeout.
+  bgJobTimeoutMinutes: Number(process.env.BG_JOB_TIMEOUT_MINUTES ?? 30),
+  // How many /bg jobs can be running at once, bridge-wide and per chat.
+  // Exceeding either rejects the new /bg outright — no silent queueing. 0
+  // disables that particular cap.
+  bgMaxConcurrent: Number(process.env.BG_MAX_CONCURRENT ?? 3),
+  bgMaxConcurrentPerChat: Number(process.env.BG_MAX_CONCURRENT_PER_CHAT ?? 2),
+  // Finished job records older than this are pruned on every connect, same
+  // as MEDIA_RETENTION_DAYS/TMUX_SESSION_MAX_IDLE_DAYS above — otherwise
+  // bgJobsFile would grow forever.
+  bgJobRetentionDays: Number(process.env.BG_JOB_RETENTION_DAYS ?? 7),
   // Where inbound WhatsApp attachments (images/video/documents/voice notes)
   // are saved before being handed to Claude by path. Swept for files older
   // than mediaRetentionDays on every connect so it never grows unbounded.

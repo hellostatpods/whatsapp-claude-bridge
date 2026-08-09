@@ -486,9 +486,9 @@ function handlePollVote(sock, msg) {
  * bot or replies to one of its messages. Reconnects automatically unless
  * WhatsApp says we were logged out.
  *
- * @param {{onMessage: (ctx: {jid: string, from: string, text: string|null, media: {kind: string, path: string, mimetype: string|null, fileName: string|null, seconds: number|null, isVoiceNote: boolean}|null, reply: (t: string) => Promise<void>, typing: (on: boolean) => Promise<void>, status: () => {set: (t: string) => Promise<void>}}) => Promise<void>}} handlers
+ * @param {{onMessage: (ctx: {jid: string, from: string, text: string|null, media: {kind: string, path: string, mimetype: string|null, fileName: string|null, seconds: number|null, isVoiceNote: boolean}|null, reply: (t: string) => Promise<void>, typing: (on: boolean) => Promise<void>, status: () => {set: (t: string) => Promise<void>}}) => Promise<void>, onConnected?: () => void}} handlers
  */
-export async function connect({ onMessage }) {
+export async function connect({ onMessage, onConnected }) {
   const { state, saveCreds } = await useMultiFileAuthState(config.authDir)
   const { version } = await fetchLatestBaileysVersion()
 
@@ -528,6 +528,7 @@ export async function connect({ onMessage }) {
     if (connection === 'open') {
       sweepOldMedia()
       sweepIdleTmuxSessions().catch((err) => console.error('   ✗ tmux sweep failed:', err?.message ?? err))
+      onConnected?.()
       console.log(`✅ Connected as ${sock.user?.id ?? 'unknown'}`)
       console.log(`   Working directory: ${config.workdir}`)
       console.log(`   Permission mode:   ${config.permissionMode}`)
