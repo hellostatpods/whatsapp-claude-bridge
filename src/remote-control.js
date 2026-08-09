@@ -1,5 +1,4 @@
 import { spawn } from 'node:child_process'
-import { userInfo } from 'node:os'
 
 const URL_RE = /https:\/\/claude\.ai\/code\/\S+/
 
@@ -30,14 +29,6 @@ export function startRemoteControl({ cwd, name, permissionMode, timeoutMs = 1500
       cwd,
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
-      // Confirmed empirically: remote-control needs USER set and silently
-      // never prints a pairing link without it — it just hangs until this
-      // call's own timeout gives up. Process supervisors (launchd, systemd)
-      // commonly set only what a unit file explicitly lists, which is
-      // rarely USER; go through os.userInfo() rather than trust
-      // process.env here, so this works regardless of how the bridge itself
-      // was launched.
-      env: { ...process.env, USER: process.env.USER || userInfo().username, LOGNAME: process.env.LOGNAME || userInfo().username },
     })
 
     let buffer = ''
