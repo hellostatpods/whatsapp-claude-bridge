@@ -372,37 +372,49 @@ function buildOptions(chat, { onAsk, onAskChoice, abortController, allowedTools,
 }
 
 /**
- * Run one turn for a chat and stream the agent's output through the handlers.
+ * Run one `query()` against a plain `{cwd, sessionId, permissionMode}`-shaped
+ * object — not necessarily a `chats`-Map entry — and stream the agent's
+ * output through the handlers, mutating `chatLike.sessionId` in place as the
+ * SDK reports it (init, then result).
  *
- * @param {string} jid
+ * `onStart(run, steer)`, if given, fires synchronously right after `query()`
+ * is constructed but before any message is consumed — the only point at
+ * which a caller can wire up its own "this is now live" bookkeeping (e.g.
+ * `runTurn`'s `chat.running`/`chat.active`/`chat.steer`) before the first
+ * `await` in the loop below. `steer` folds text into this same run via
+ * priority `'now'` (confirmed empirically against the real CLI: the eventual
+ * result reflects both the original prompt and the steer, as one response)
+ * rather than starting a separate one.
+ *
+ * Extracted out of `runTurn` so a run can happen without ever touching the
+ * `chats` Map — `background.js`'s isolated jobs pass their own throwaway
+ * object instead of a persisted, `anyChatBusy`-visible chat.
+ *
+ * @param {{cwd: string, sessionId?: string, permissionMode?: string}} chatLike
  * @param {string} prompt
  * @param {{onText: (t: string) => Promise<void>, onTool: (t: string) => Promise<void>, onAsk: (q: string) => Promise<boolean>, onAskChoice: (questions: object[]) => Promise<string>}} handlers
  */
-export async function runTurn(jid, prompt, { onText, onTool, onAsk, onAskChoice }, { allowedTools, model } = {}) {
-  const chat = getChat(jid)
+export async function runAgentQuery(
+  chatLike,
+  prompt,
+  { onText, onTool, onAsk, onAskChoice },
+  { allowedTools, model, onStart } = {},
+) {
   const abortController = new AbortController()
   const channel = makeInputChannel()
   channel.push(userMessage(prompt))
 
   const run = query({
     prompt: channel.stream,
-    options: buildOptions(chat, { onAsk, onAskChoice, abortController, allowedTools, model }),
+    options: buildOptions(chatLike, { onAsk, onAskChoice, abortController, allowedTools, model }),
   })
 
-  chat.running = true
-  chat.active = run
-  // Only set while running — /steer checks for this to know a turn is live.
-  // Pushing a message with priority 'now' folds it into the turn already in
-  // progress (confirmed empirically against the real CLI: the eventual
-  // result reflects both the original prompt and the steer, as one
-  // response) rather than starting a separate one, so ending this turn at
-  // its first `result`, same as before streaming input, is still correct.
-  chat.steer = (text) => channel.push(userMessage(text, 'now'))
+  onStart?.(run, (text) => channel.push(userMessage(text, 'now')))
 
   try {
     for await (const message of run) {
       if (message.type === 'system' && message.subtype === 'init') {
-        chat.sessionId = message.session_id
+        chatLike.sessionId = message.session_id
         continue
       }
 
@@ -420,7 +432,7 @@ export async function runTurn(jid, prompt, { onText, onTool, onAsk, onAskChoice 
       }
 
       if (message.type === 'result') {
-        if (message.session_id) chat.sessionId = message.session_id
+        if (message.session_id) chatLike.sessionId = message.session_id
         if (message.subtype !== 'success') {
           await onText(`⚠️ Turn ended: ${message.subtype}`)
         }
@@ -429,11 +441,38 @@ export async function runTurn(jid, prompt, { onText, onTool, onAsk, onAskChoice 
       }
     }
   } finally {
+    channel.end()
+    run.close?.()
+  }
+}
+
+/**
+ * Run one turn for a chat and stream the agent's output through the handlers.
+ * Thin wrapper around `runAgentQuery`: owns the `chats`-Map bookkeeping
+ * (`running`/`active`/`steer`) that a real, persisted chat needs and a
+ * throwaway `runAgentQuery` caller doesn't.
+ *
+ * @param {string} jid
+ * @param {string} prompt
+ * @param {{onText: (t: string) => Promise<void>, onTool: (t: string) => Promise<void>, onAsk: (q: string) => Promise<boolean>, onAskChoice: (questions: object[]) => Promise<string>}} handlers
+ */
+export async function runTurn(jid, prompt, handlers, { allowedTools, model } = {}) {
+  const chat = getChat(jid)
+  try {
+    await runAgentQuery(chat, prompt, handlers, {
+      allowedTools,
+      model,
+      onStart: (run, steerFn) => {
+        chat.running = true
+        chat.active = run
+        // Only set while running — /steer checks for this to know a turn is live.
+        chat.steer = steerFn
+      },
+    })
+  } finally {
     chat.running = false
     chat.active = undefined
     chat.steer = undefined
-    channel.end()
-    run.close?.()
     persistChats()
   }
 }
