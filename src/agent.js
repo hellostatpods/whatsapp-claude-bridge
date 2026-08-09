@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync } from 'node:fs'
-import { query } from '@anthropic-ai/claude-agent-sdk'
+import { query, listSessions, renameSession } from '@anthropic-ai/claude-agent-sdk'
 import { config } from './config.js'
 import { renderContext } from './context.js'
 
@@ -9,8 +9,9 @@ import { renderContext } from './context.js'
  *
  * `permissionMode` is a per-chat override of the configured default, set by
  * /plan. Undefined means "use config.permissionMode".
- * `steer` is only set while a turn is running — see runTurn.
- * @type {Map<string, {sessionId?: string, cwd: string, running: boolean, queue: string[], active?: any, permissionMode?: string, steer?: (text: string) => void}>}
+ * `steer` is only set while a turn is running — see runTurn. `resumeCandidates`
+ * is the list from the chat's last /resume, so /resume <n> knows what n means.
+ * @type {Map<string, {sessionId?: string, cwd: string, running: boolean, queue: string[], active?: any, permissionMode?: string, steer?: (text: string) => void, resumeCandidates?: Array<import('@anthropic-ai/claude-agent-sdk').SDKSessionInfo>}>}
  */
 const chats = new Map()
 
@@ -154,6 +155,57 @@ export function steer(jid, text) {
   if (!chat.running || !chat.steer) return false
   chat.steer(text)
   return true
+}
+
+/**
+ * Give the chat's current session a human-readable title (Claude Code's own
+ * /rename). Throws the SDK's own error message on failure; returns false if
+ * this chat has no session yet to rename.
+ */
+export async function renameCurrentSession(jid, title) {
+  const chat = getChat(jid)
+  if (!chat.sessionId) return false
+  await renameSession(chat.sessionId, title)
+  return true
+}
+
+/**
+ * List past sessions for this chat's directory, most recent first, excluding
+ * the one it's currently on. Stashed on the chat so a follow-up /resume <n>
+ * knows what n refers to — see resumeSession.
+ *
+ * `includeProgrammatic: true` is required, not just the default: every
+ * session this bridge creates is a programmatic SDK session, and Claude
+ * Code's own IDE-parity default (false, matching interactive-terminal
+ * /resume) would silently list nothing for exactly the sessions this exists
+ * to show. `includeWorktrees` stays at its default (true), so a repo with
+ * multiple worktrees can surface sessions whose actual cwd differs from this
+ * chat's — resumeSession switches the chat to that cwd, not just the id.
+ */
+export async function listResumeCandidates(jid, { limit = 10 } = {}) {
+  const chat = getChat(jid)
+  const sessions = await listSessions({ dir: chat.cwd, includeProgrammatic: true, limit: limit + 1 })
+  const candidates = sessions.filter((s) => s.sessionId !== chat.sessionId).slice(0, limit)
+  chat.resumeCandidates = candidates
+  return candidates
+}
+
+/**
+ * Switch this chat to a session from its last listResumeCandidates result.
+ * Also adopts that session's own cwd if it differs — a listed candidate can
+ * be from a sibling git worktree of the same repo, whose history refers to
+ * files there, not necessarily wherever this chat happens to be right now.
+ * Returns the chosen candidate, or null if `n` doesn't match the last list.
+ */
+export function resumeSession(jid, n) {
+  const chat = getChat(jid)
+  const chosen = chat.resumeCandidates?.[n - 1]
+  if (!chosen) return null
+  chat.sessionId = chosen.sessionId
+  if (chosen.cwd) chat.cwd = chosen.cwd
+  chat.resumeCandidates = undefined
+  persistChats()
+  return chosen
 }
 
 /** One-line summary of a tool call, for the WhatsApp trace. */
